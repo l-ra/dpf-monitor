@@ -273,6 +273,37 @@ class TelemetryDatabase private constructor(context: Context) :
      *
      * Special virtual sensor 018B_ACTIVE shows ECU regenerative mode as 0/1.
      */
+    /**
+     * Separate DPF cycle events from noisy BLE / ECU reconnection diagnostics,
+     * so connection failures cannot push meaningful regen conclusions off UI.
+     */
+    @Synchronized
+    fun latestRegenEvents(limit: Int = 12): JSONArray =
+        filteredEvents(true, limit)
+
+    @Synchronized
+    fun latestLinkEvents(limit: Int = 12): JSONArray =
+        filteredEvents(false, limit)
+
+    private fun filteredEvents(regeneration: Boolean, limit: Int): JSONArray {
+        val categories = "'APPROACHING','START','COMPLETE','INTERRUPT'," +
+            "'UNRESOLVED','NEXT_TRIP_WARNING','CORRECTED_COMPLETE'"
+        val sql = "SELECT ts,kind,message FROM events WHERE kind " +
+            (if (regeneration) "IN" else "NOT IN") +
+            " (" + categories + ") ORDER BY ts DESC LIMIT ?"
+        val array = JSONArray()
+        readableDatabase.rawQuery(
+            sql, arrayOf(limit.coerceIn(1, 50).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                array.put(JSONObject().put("at", cursor.getLong(0))
+                    .put("type", cursor.getString(1))
+                    .put("message", cursor.getString(2)))
+            }
+        }
+        return array
+    }
+
     @Synchronized
     fun points(command: String, window: ChartWindow, maxBuckets: Int = 320): List<ChartPoint> {
         val sqlCommand = if (command == "018B_ACTIVE") "018B" else command
