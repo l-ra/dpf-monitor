@@ -318,7 +318,10 @@ class MainActivity : Activity() {
             val c = card(content)
             c.addView(label(title, 18f, white, true))
             c.addView(spacer(11))
-            val graph = TelemetryChart(this).apply { fixedRange = scale }
+            val graph = TelemetryChart(this).apply {
+                fixedRange = scale
+                setWindow(ChartWindow.endingAt(days, System.currentTimeMillis()))
+            }
             c.addView(graph, LinearLayout.LayoutParams(-1, dp(208)))
             c.addView(spacer(5))
             c.addView(label(sensors.joinToString("    •    ") { readable(it.first) }, 12f, muted))
