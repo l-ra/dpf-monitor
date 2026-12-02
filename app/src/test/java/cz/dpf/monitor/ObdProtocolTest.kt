@@ -158,8 +158,12 @@ class RegenEngineTest {
         e.consume(sample("018B", next + 2_000, flag = RegenFlag.INACTIVE))
         e.consume(sample("22208D", next + 3_000, 185.0))
         e.consume(sample("222089", next + 4_000, 22_000.0))
-        e.consume(sample("22208B", next + 5_000, 19.0))
-        val events = e.consume(sample("010C", next + 6_000, 1300.0))
+        // 120 seconds later, ECU remains connected with old counters.
+        e.consume(sample("018B", next + 130_000, flag = RegenFlag.INACTIVE))
+        e.consume(sample("22208D", next + 131_000, 185.0))
+        e.consume(sample("222089", next + 132_000, 22_000.0))
+        e.consume(sample("22208B", next + 132_500, 19.0))
+        val events = e.consume(sample("010C", next + 133_000, 1300.0))
         assertEquals(EventKind.INTERRUPT, events.single().kind)
         assertEquals(RegenPhase.INTERRUPTED, e.phase)
     }
