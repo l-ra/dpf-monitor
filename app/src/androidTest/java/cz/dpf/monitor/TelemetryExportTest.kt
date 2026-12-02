@@ -81,8 +81,20 @@ class TelemetryExportTest {
         db.recordEvent("INTERRUPT", "Incorrect old interrupt", at)
         val first = db.reconcileFalseInterruptions(now)
         assertTrue(first.any { it.originalEventAt == at && it.completedAt > 0L })
+        val before = db.readableDatabase.rawQuery(
+            "SELECT count(*) FROM events WHERE kind='CORRECTED_COMPLETE' " +
+                "AND message LIKE ?",
+            arrayOf("%original_event=" + at + "%")
+        ).use { it.moveToFirst(); it.getInt(0) }
         val second = db.reconcileFalseInterruptions(now + 2_000L)
-        assertTrue("Correction must be idempotent", second.none { it.originalEventAt == at })
+        val after = db.readableDatabase.rawQuery(
+            "SELECT count(*) FROM events WHERE kind='CORRECTED_COMPLETE' " +
+                "AND message LIKE ?",
+            arrayOf("%original_event=" + at + "%")
+        ).use { it.moveToFirst(); it.getInt(0) }
+        assertEquals("Correction is idempotent: no duplicate event", before, after)
+        assertTrue("An existing correction must remain readable after restart",
+            second.any { it.originalEventAt == at })
     }
 
     @Test fun chartQueriesRespectRangeAndKeepRegenerationPulse() {
