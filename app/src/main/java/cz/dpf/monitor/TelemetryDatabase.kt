@@ -183,7 +183,7 @@ class TelemetryDatabase private constructor(context: Context) :
         ).use { c -> while (c.moveToNext()) interruptTimes += c.getLong(0) }
 
         fun resetTime(command: String, from: Long, until: Long, high: Double, low: Double): Long? {
-            var maxValue = 0.0
+            var observedHigh = false
             var minTime: Long? = null
             db.rawQuery(
                 "SELECT ts,value FROM samples WHERE command=? AND ts BETWEEN ? AND ? " +
@@ -192,11 +192,11 @@ class TelemetryDatabase private constructor(context: Context) :
             ).use { c ->
                 while (c.moveToNext()) {
                     val value = c.getDouble(1)
-                    if (value >= high) maxValue = maxOf(maxValue, value)
-                    if (value <= low && minTime == null) minTime = c.getLong(0)
+                    if (value >= high) observedHigh = true
+                    if (observedHigh && value <= low && minTime == null) minTime = c.getLong(0)
                 }
             }
-            return minTime?.takeIf { maxValue >= high }
+            return minTime
         }
         val fixed = mutableListOf<HistoricalCorrection>()
         for (originalAt in interruptTimes) {
