@@ -151,13 +151,25 @@ class MonitorService : Service() {
             store.save(engine, v)
             val text = if (v.lastSampleAt <= 0 || now - v.lastSampleAt > 18_000)
                 store.linkState + " · poslední měření není aktuální"
-            else when (v.phase) {
+            else when {
+                v.flag == RegenFlag.INACTIVE && v.lastFlagAt > 0L &&
+                    now - v.lastFlagAt in 0L..30_000L -> {
+                    when (v.phase) {
+                        RegenPhase.INTERRUPTED -> "DPF nyní neaktivní · starší závěr nebyl potvrzen"
+                        RegenPhase.UNRESOLVED, RegenPhase.FINISH_PENDING, RegenPhase.COOL_DOWN ->
+                            "DPF nyní neaktivní · historické dokončení neověřeno"
+                        else -> "DPF bez aktivní regenerace · " +
+                            (v.distanceKm?.toInt()?.toString() ?: "?") + " km"
+                    }
+                }
+                else -> when (v.phase) {
                 RegenPhase.ACTIVE -> "Regenerace běží · " + (v.elapsedSeconds ?: 0) / 60 + " min"
                 RegenPhase.COOL_DOWN, RegenPhase.FINISH_PENDING -> "Regenerace dobíhá · ověřuji reset čítačů"
                 RegenPhase.UNRESOLVED -> "Minulé dokončení neověřeno"
                 RegenPhase.INTERRUPTED -> "Pravděpodobně přerušená regenerace"
                 else -> "DPF " + (v.triggerPercent?.toInt()?.toString() ?: "?") + " % · " +
                     (v.distanceKm?.toInt()?.toString() ?: "?") + " km"
+                }
             }
             notifier.notify(SERVICE_ID, statusNotification(text))
             lastPublished = now
