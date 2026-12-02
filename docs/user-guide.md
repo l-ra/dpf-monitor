@@ -82,3 +82,12 @@ Exporty obsahují VIN a přesné časy jízd: nepřidávej je do veřejného Git
 Při dokončení aktivní regenerace se nyní může krátce zobrazit **Ověřuji dokončení** a při nedostatečném důkazu **Neověřený konec**. Aplikace už nehlásí přerušení pouhým uplynutím 90 sekund. Pokud ECU později potvrdí oba resety čítačů, výsledek se změní na **Dokončeno**. Po prvním spuštění 1.0.4 může být historické chybné upozornění z v1.0.3 také automaticky opraveno na základě uložených dat; oprava se zobrazí jako CORRECTED_COMPLETE.
 
 **Export diagnostiky (☰ → Export diagnostiky · 30 dnů)** obsahuje ZIP s telemetry.csv, events.csv, communication.txt a README.txt. Communication.txt od 1.0.4 obsahuje dva oddíly: BLE/ELM provozní log (pokud byl zaznamenán) a úplnou obnovu TX/RX provozu ze všech uložených diagnostických vzorků. Proto obsahuje data i tehdy, když starší verze nevytvořila žádný samostatný komunikační log. Oba oddíly se mohou překrývat. Data mají retenci 30 dnů. Archiv může obsahovat VIN – do veřejného GitHubu jej nevkládej.
+
+
+## Grafy a poslední výsledek regenerace (1.0.5)
+
+Přepnutí 24 h, 7 dnů a 30 dnů nastaví skutečně různý vodorovný časový rozsah. Osa používá lokální čas telefonu; pro 24 h ukazuje hodiny, pro 7/30 dnů kalendářní data. Pokud export obsahuje například jen 82 minut aktuální jízdy, bude na 7denní/30denní ose pouze úzký úsek úplně vpravo – ne záznamy za celý týden nebo měsíc. Počet měření a čas prvního a posledního uloženého vzorku se ukazuje na stránce Grafy.
+
+Graf **Aktivní regenerace (0/1)** zobrazuje ECU indikaci 018B, čítače 22208D a 222089 jsou oddělené. Graf 22207D může být po celou dobu nulový, pokud během dostupných měření regenerace nebyla aktivní. Křivka 22208C může být téměř konstantní kolem -10 g; tento údaj zatím není ověřen a byl oddělen od platného trendu vypočtených sazí 22208B.
+
+Poslední výsledek regenerace a současný stav jsou oddělené informace. Pokud ECU nyní hlásí neaktivní regeneraci, dashboard tuto skutečnost sdělí i v případě, že se v předchozí verzi uložil neověřený historický závěr. Historické opravy jsou automatické, ale vždy musí existovat fyzické důkazy v databázi, případně předchozí potvrzená opravná událost. **Chybějící starší data se nevymýšlejí**. Výsledky regenerací a chybové události BLE/ECU mají na stránce Grafy vlastní přehledy.
