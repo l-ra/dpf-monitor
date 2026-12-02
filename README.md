@@ -46,3 +46,14 @@ Technicky není možné zaručit 100% automatické probuzení po Android Force s
 Aktivní regenerace se už nevyhodnotí jako přerušená jen proto, že od konce aktivní fáze uplynul timeout. Důkazy o resetech ECU čítačů se sbírají průběžně, takže nezáleží, zda se \`222089\` vynuluje před nebo po druhém pasivním \`018B\`. Prokazatelná dokončení se označí COMPLETED; nejisté závěry UNRESOLVED; přerušení pouze na základě nového běhu motoru a čerstvých ECU hodnot. Přerušené BLE spojení na 15 sekund nevzniká falešná událost „minulá jízda“. Historické falešné INTERRUPT z 1.0.3 lze opravit podle lokálně uložené telemetrie (auditní CORRECTED_COMPLETE).
 
 Soubor \`communication.txt\` se nyní exportuje i ze všech diagnostických vzorků, takže není prázdný ani u starších dat. Nové TX/RX se navíc ukládají do SQLite společně s každým měřením. Detaily: [Release notes 1.0.4](docs/release-notes.md).
+
+
+## Verze 1.0.5 – grafy, historie a spolehlivost stavů
+
+Grafy používají skutečnou časovou osu podle volby **24 h / 7 / 30 dní**. Data se nerovnají do celé šířky jen proto, že historie obsahuje jedinou jízdu. Mezi jízdami s výpadkem přes 5 minut se nekreslí spojnice. Vzorky se do grafů vybírají metodou první/minimum/maximum/poslední, nikoliv prostým průměrem, který může skrýt okamžik resetu DPF.
+
+Přibyl graf **Aktivní regenerace 018B (0/1)**, graf **Čas od poslední regenerace 222089** a informace o skutečné dostupnosti dat. Vypočtené saze 22208B a druhý, zatím neověřený údaj 22208C se kreslí odděleně: záporné 22208C nesmí vyrovnávat pozitivní změny 22208B.
+
+Aktuální ECU stav **regenerace neprobíhá** se neplete s historickým neověřeným přerušením. Oprava již potvrzených událostí se může znovu načíst i bez aktivního BLE. Výsledky regenerací jsou v historii oddělené od provozních chyb BLE, takže se neztratí při častých výpadcích adaptéru. **Chybějící historická data nelze automaticky zrekonstruovat** – ke korekci je nutný prokazatelný reset ECU nebo již uložená oprava.
+
+Další podrobnosti: [Release notes v1.0.5](docs/release-notes.md).
