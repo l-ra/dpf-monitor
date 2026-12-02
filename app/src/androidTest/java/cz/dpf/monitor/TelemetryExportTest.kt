@@ -85,4 +85,86 @@ class TelemetryExportTest {
         assertTrue("Correction must be idempotent", second.none { it.originalEventAt == at })
     }
 
+    @Test fun chartQueriesRespectRangeAndKeepRegenerationPulse() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = TelemetryDatabase.get(ctx)
+        val now = System.currentTimeMillis()
+        val daysAgo = 6 * 86_400_000L
+        db.recordSample(null, "22207D", "synthetic 6d",
+            SensorValue("22207D", now - daysAgo, number = 5432.0), now - daysAgo)
+        db.recordSample(null, "22207D", "synthetic 1h",
+            SensorValue("22207D", now - 60 * 60_000L, number = 4321.0), now - 60 * 60_000L)
+        val day = db.points("22207D", ChartWindow.endingAt(1, now))
+        val week = db.points("22207D", ChartWindow.endingAt(7, now))
+        assertTrue(day.any { it.value == 4321.0 })
+        assertFalse(day.any { it.value == 5432.0 })
+        assertTrue(week.any { it.value == 5432.0 })
+        assertTrue(week.any { it.value == 4321.0 })
+
+        val base = now - 70_000L
+        db.recordSample(null, "018B", "INACTIVE",
+            SensorValue("018B", base, flag = RegenFlag.INACTIVE, partial = true,
+                triggerPercent = 20.0), base)
+        db.recordSample(null, "018B", "ACTIVE",
+            SensorValue("018B", base + 10_000L, flag = RegenFlag.ACTIVE, partial = true,
+                triggerPercent = 100.0), base + 10_000L)
+        db.recordSample(null, "018B", "INACTIVE",
+            SensorValue("018B", base + 20_000L, flag = RegenFlag.INACTIVE,
+                partial = true, triggerPercent = 12.0), base + 20_000L)
+        val status = db.points("018B_ACTIVE", ChartWindow.endingAt(30, now), maxBuckets = 1)
+        assertTrue("A brief ACTIVE period must not be averaged away",
+            status.any { it.value == 1.0 })
+        assertTrue(status.any { it.value == 0.0 })
+        val coverage = db.coverage(ChartWindow.endingAt(1, now))
+        assertTrue(coverage.totalSamples >= 5)
+    }
+
+    @Test fun alreadyStoredCorrectionIsReturnedAfterRestartAndRepairDoesNotRequireBle() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = TelemetryDatabase.get(ctx)
+        val now = System.currentTimeMillis()
+        val eventTime = now - 70_000L
+        db.recordEvent("INTERRUPT", "Legacy event", eventTime)
+        db.recordEvent("CORRECTED_COMPLETE",
+            "Previously verified correction; original_event=" + eventTime +
+                "; completed_at=" + (eventTime - 25_000L), now)
+        val reconciled = db.reconcileFalseInterruptions(now + 100L)
+        assertTrue("Existing corrections cannot be forgotten at restart",
+            reconciled.any { it.originalEventAt == eventTime &&
+                it.completedAt == eventTime - 25_000L })
+
+        val preferences = ctx.getSharedPreferences("dpf_monitor_private", Context.MODE_PRIVATE)
+        val beforeEngine = preferences.getString("engine", null)
+        val beforeView = preferences.getString("view", null)
+        try {
+            preferences.edit().putString("engine",
+                "{\\"phase\\":\\"INTERRUPTED\\",\\"activeSince\\":0}")
+                .putString("view", "{\\"phase\\":\\"INTERRUPTED\\"}").commit()
+            val store = LocalStore(ctx)
+            assertTrue(store.reconcileHistoricalState(now + 100L))
+            assertEquals("COMPLETED", store.view().getString("phase"))
+        } finally {
+            val edit = preferences.edit()
+            if (beforeEngine == null) edit.remove("engine")
+            else edit.putString("engine", beforeEngine)
+            if (beforeView == null) edit.remove("view")
+            else edit.putString("view", beforeView)
+            edit.commit()
+        }
+    }
+
+    @Test fun connectionErrorsCannotPushRegenerationEventsOffTheList() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = TelemetryDatabase.get(ctx)
+        val now = System.currentTimeMillis()
+        db.recordEvent("COMPLETE", "Valid completed regen marker", now)
+        for (i in 1..25) db.recordEvent("ECU", "BLE transient timeout " + i, now + i)
+        val latest = db.latestRegenEvents(4)
+        assertTrue((0 until latest.length()).any {
+            latest.getJSONObject(it).getString("message") == "Valid completed regen marker"
+        })
+        val links = db.latestLinkEvents(5)
+        assertTrue(links.length() > 0)
+    }
+
 }
