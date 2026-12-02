@@ -41,3 +41,12 @@ Do ukončení: zbývající doba vůči mediánu předchozích dokončených cyk
 Do spuštění: při dosažení >=80 % a kladném trendu nejméně 8 minut (100-current)/rychlost změny, jinak neznámé. Nejde o přesnou predikci ECU.
 
 Potřebná další validace: úspěšná a přerušená regenerace při vypnutí motoru, stabilita času 222089, a přesné chování 018B po opětovném startu.
+
+
+## Verze 1.0.4: oprava falešného přerušení 2. prosince
+
+U reálné regenerace 2026-12-02 se nejprve objevila první pasivní indikace \`018B\` v **08:52:49.633 UTC**, již v **08:52:50.116 UTC** se \`222089\` vynuloval, druhá pasivní indikace byla v **08:52:51.224 UTC** a teprve **08:53:09.681 UTC** se resetoval \`22208D\` na 0,3 km. Starý algoritmus čekal na dvě pasivní indikace, potom přepsal původní vysoký časový čítač již resetovanou nulou a po 90 sekundách chybně oznámil přerušení. V1.0.4 eviduje maximum před resetem a příznaky obou resetů průběžně již v ACTIVE a zachová je i po přechodu do FINISH_PENDING.
+
+Při \`FINISH_PENDING\` se do 120 sekund očekává potvrzení, ale samotný časový limit přejde pouze do \`UNRESOLVED\` a nikdy sám neoznámí přerušení. Potvrzení lze provést až při následující jízdě: u \`22208D\` z předchozí hodnoty alespoň 10 km na pod 2 km, u \`222089\` z předchozích alespoň 180 sekund na pod 45 sekund, obojí s dostatečně velkým poklesem a se zaniklou aktivní indikací. Pokud po dlouhé pauze s dostupnou ECU, čerstvým RPM a vysokými sazemi čítače pokračují bez resetu, lze oznámit pravděpodobné přerušení. Krátký BLE reconnect nikdy není novou jízdou.
+
+Z minulého běhu mohou být ve SharedPreferences uloženy \`INTERRUPTED\` nebo \`UNRESOLVED\`. Nová verze při obnovení načte lokální SQL historické záznamy, hledá aktivní 018B a oba vysoká→nízká přechody před falešným upozorněním a může dodat auditní \`CORRECTED_COMPLETE\`. Starou chybně zaznamenanou událost ponechá. Vyhodnocení je omezeno dostupnou 30denní historií.
