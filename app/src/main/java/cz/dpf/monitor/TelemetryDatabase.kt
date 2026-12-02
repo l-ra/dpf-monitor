@@ -241,22 +241,52 @@ class TelemetryDatabase private constructor(context: Context) :
         return array
     }
 
+    data class DataCoverage(val totalSamples: Long, val firstAt: Long?, val lastAt: Long?)
+
+    /** All charts share the exact same fixed X window and only use valid responses. */
     @Synchronized
-    fun points(command: String, days: Int, maxPoints: Int = 220): List<ChartPoint> {
-        val start = System.currentTimeMillis() - days.coerceIn(1, 30) * 86_400_000L
-        val bucket = (days.coerceIn(1, 30) * 86_400_000L / maxPoints.coerceAtLeast(40)).coerceAtLeast(30_000L)
-        val data = mutableListOf<ChartPoint>()
-        val expression = if (command == "018B") "trigger_pct" else "value"
+    fun coverage(window: ChartWindow): DataCoverage {
         readableDatabase.rawQuery(
-            "SELECT CAST(ts / ? AS INTEGER) * ?, AVG($expression) FROM samples " +
-                "WHERE command=? AND ts>=? AND $expression IS NOT NULL " +
-                "GROUP BY CAST(ts / ? AS INTEGER) ORDER BY 1 ASC",
-            arrayOf(bucket.toString(), bucket.toString(), command, start.toString(), bucket.toString())
+            "SELECT COUNT(*), MIN(ts), MAX(ts) FROM samples WHERE ts BETWEEN ? AND ?",
+            arrayOf(window.fromMs.toString(), window.untilMs.toString())
         ).use { c ->
-            while (c.moveToNext()) data.add(ChartPoint(c.getLong(0), c.getDouble(1)))
+            c.moveToFirst()
+            return DataCoverage(c.getLong(0),
+                if (c.isNull(1)) null else c.getLong(1),
+                if (c.isNull(2)) null else c.getLong(2))
         }
-        return data
     }
+
+    /**
+     * Never average sensor values across a large bucket: AVG hides the
+     * instantaneous DPF reset and short ACTIVE intervals. Preserve edges and
+     * extrema instead, with gaps between trips drawn by TelemetryChart.
+     *
+     * Special virtual sensor 018B_ACTIVE shows ECU regenerative mode as 0/1.
+     */
+    @Synchronized
+    fun points(command: String, window: ChartWindow, maxBuckets: Int = 320): List<ChartPoint> {
+        val sqlCommand = if (command == "018B_ACTIVE") "018B" else command
+        val expression = when (command) {
+            "018B" -> "trigger_pct"
+            "018B_ACTIVE" -> "CASE WHEN flag='ACTIVE' THEN 1.0 " +
+                "WHEN flag IN ('INACTIVE','PASSIVE') THEN 0.0 ELSE NULL END"
+            else -> "value"
+        }
+        val raw = ArrayList<ChartPoint>()
+        readableDatabase.rawQuery(
+            "SELECT ts, $expression AS plotted FROM samples " +
+                "WHERE command=? AND ts BETWEEN ? AND ? AND quality != 'error' " +
+                "ORDER BY ts ASC",
+            arrayOf(sqlCommand, window.fromMs.toString(), window.untilMs.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (!c.isNull(1)) raw.add(ChartPoint(c.getLong(0), c.getDouble(1)))
+            }
+        }
+        return ChartDownsampler.preserveEdges(raw, window, maxBuckets)
+    }
+
 
     /**
      * Streams all retained data to one ZIP using Android Storage Access Framework.
