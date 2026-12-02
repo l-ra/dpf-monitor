@@ -75,3 +75,10 @@ Pokud po vypnutí zapalování ECU přestane odpovídat, aplikace nyní odděluj
 Na Androidu povol aplikaci neomezený provoz na pozadí a zapnuté Bluetooth. Po restartu telefonu se registruje CDM i PendingIntent scan; explicitní Force stop jej však může do ručního otevření aplikace vyřadit. Vlastní nastavení baterie může ovlivnit dostupnost, proto proveď test další jízdy s uzamčeným telefonem a bez otevření aplikace.
 
 Exporty obsahují VIN a přesné časy jízd: nepřidávej je do veřejného GitHubu. Při diagnostice chyb postačuje sdílet ZIP soukromě.
+
+
+## Oprava 1.0.4 a diagnostický export
+
+Při dokončení aktivní regenerace se nyní může krátce zobrazit **Ověřuji dokončení** a při nedostatečném důkazu **Neověřený konec**. Aplikace už nehlásí přerušení pouhým uplynutím 90 sekund. Pokud ECU později potvrdí oba resety čítačů, výsledek se změní na **Dokončeno**. Po prvním spuštění 1.0.4 může být historické chybné upozornění z v1.0.3 také automaticky opraveno na základě uložených dat; oprava se zobrazí jako CORRECTED_COMPLETE.
+
+**Export diagnostiky (☰ → Export diagnostiky · 30 dnů)** obsahuje ZIP s telemetry.csv, events.csv, communication.txt a README.txt. Communication.txt od 1.0.4 obsahuje dva oddíly: BLE/ELM provozní log (pokud byl zaznamenán) a úplnou obnovu TX/RX provozu ze všech uložených diagnostických vzorků. Proto obsahuje data i tehdy, když starší verze nevytvořila žádný samostatný komunikační log. Oba oddíly se mohou překrývat. Data mají retenci 30 dnů. Archiv může obsahovat VIN – do veřejného GitHubu jej nevkládej.
