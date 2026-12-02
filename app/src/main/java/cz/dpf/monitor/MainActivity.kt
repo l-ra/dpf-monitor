@@ -324,8 +324,12 @@ class MainActivity : Activity() {
             "pokud v dostupných záznamech regenerace neprobíhala. Grafy nyní nepřekrývají výpadky spojení.", 12f, muted)
             .apply { setPadding(dp(6), dp(3), dp(6), dp(14)) })
         val recent = card(content)
-        recent.addView(label("Poslední události", 18f, white, true))
-        values["events"] = label("—", 13f, muted).also {
+        recent.addView(label("Historie regenerací", 18f, white, true))
+        values["regenEvents"] = label("Zjišťuji záznamy…", 13f, muted).also {
+            it.setPadding(0, dp(8), 0, dp(12)); recent.addView(it)
+        }
+        recent.addView(label("Spojení a diagnostika", 17f, white, true))
+        values["linkEvents"] = label("Zjišťuji záznamy…", 12f, muted).also {
             it.setPadding(0, dp(8), 0, dp(12)); recent.addView(it)
         }
         recent.addView(Button(this).apply {
@@ -402,13 +406,24 @@ class MainActivity : Activity() {
                 else -> "Monitoring na pozadí · diagnostika se ukládá 30 dnů."
             }
         } else {
-            val rows = store.events()
-            values["events"]?.text = if (rows.length() == 0) "Zatím bez událostí" else
-                (0 until rows.length()).joinToString("\n\n") { i ->
-                    val obj = rows.getJSONObject(i)
-                    SimpleDateFormat("dd.MM. HH:mm", Locale.forLanguageTag("cs-CZ"))
-                        .format(Date(obj.getLong("at"))) + " · " + obj.optString("message")
+            fun formatEvents(rows: org.json.JSONArray, empty: String): String {
+                if (rows.length() == 0) return empty
+                val dateFormat = SimpleDateFormat("dd.MM. HH:mm",
+                    Locale.forLanguageTag("cs-CZ"))
+                return (0 until rows.length()).joinToString("\n\n") { i ->
+                    val event = rows.getJSONObject(i)
+                    dateFormat.format(Date(event.getLong("at"))) +
+                        " · " + event.optString("message")
                 }
+            }
+            values["regenEvents"]?.text = formatEvents(
+                store.regenEvents(),
+                "V současné databázi není žádná událost regenerace. " +
+                    "Starší výsledek bez surových dat nelze dodatečně potvrdit."
+            )
+            values["linkEvents"]?.text = formatEvents(
+                store.linkEvents(), "Zatím žádné záznamy spojení."
+            )
             if (System.currentTimeMillis() - lastGraphTime > 10_000) {
                 lastGraphTime = System.currentTimeMillis()
                 val selectedWindow = ChartWindow.endingAt(days, lastGraphTime)
