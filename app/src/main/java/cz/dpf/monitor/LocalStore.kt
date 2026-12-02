@@ -131,6 +131,10 @@ class LocalStore(context: Context) {
 
     fun events(): JSONArray = history.latestEvents(16)
 
+    fun regenEvents(): JSONArray = history.latestRegenEvents(16)
+
+    fun linkEvents(): JSONArray = history.latestLinkEvents(12)
+
     fun appendDiagnostic(line: String) {
         history.recordCommunication(line)
     }
