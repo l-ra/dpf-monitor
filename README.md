@@ -39,3 +39,10 @@ Po incidentu 22.–23.11.2026 se aplikace nespoléhá jen na změnu přítomnost
 Podrobnosti, skutečné chyby a akceptační scénáře: [Rozbor výpadku BLE z 23.11.2026](docs/incident-2026-11-23-ble-reconnect.md). Původní ZIP nebyl vložen do veřejného repozitáře, protože obsahuje VIN.
 
 Technicky není možné zaručit 100% automatické probuzení po Android Force stop, odnětí Bluetooth oprávnění nebo vypnutí napájení donglu. Android doporučuje Companion Device Manager a PendingIntent BLE scan pro background detekci, ale i zde platí omezení na start foreground service.
+
+
+## Oprava vyhodnocení regenerace (v1.0.4)
+
+Aktivní regenerace se už nevyhodnotí jako přerušená jen proto, že od konce aktivní fáze uplynul timeout. Důkazy o resetech ECU čítačů se sbírají průběžně, takže nezáleží, zda se \`222089\` vynuluje před nebo po druhém pasivním \`018B\`. Prokazatelná dokončení se označí COMPLETED; nejisté závěry UNRESOLVED; přerušení pouze na základě nového běhu motoru a čerstvých ECU hodnot. Přerušené BLE spojení na 15 sekund nevzniká falešná událost „minulá jízda“. Historické falešné INTERRUPT z 1.0.3 lze opravit podle lokálně uložené telemetrie (auditní CORRECTED_COMPLETE).
+
+Soubor \`communication.txt\` se nyní exportuje i ze všech diagnostických vzorků, takže není prázdný ani u starších dat. Nové TX/RX se navíc ukládají do SQLite společně s každým měřením. Detaily: [Release notes 1.0.4](docs/release-notes.md).
