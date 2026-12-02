@@ -1,7 +1,18 @@
 name: Android APK
+concurrency:
+  group: dpf-monitor-ci
+  cancel-in-progress: true
 on:
   push:
     branches: [main]
+    paths:
+      - "app/**"
+      - "release/version.txt"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - ".github/workflows/**"
+      - ".github/scripts/**"
   pull_request:
   workflow_dispatch:
 permissions:
