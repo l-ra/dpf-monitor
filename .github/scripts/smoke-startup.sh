@@ -48,9 +48,20 @@ if [ -n "$w" ] && [ -n "$h" ]; then
   check_alive "graphs tab"
 fi
 
+# The Android 15 emulator may leave Bluetooth RequestPermissionActivity
+# above the app when first-run wizard asks to enable a nonexistent radio.
+# Dismiss that system modal before measuring a clean second launch.
+adb shell input keyevent KEYCODE_BACK || true
+sleep 1
 adb shell am force-stop "$PACKAGE"
 adb shell am start -W -n "$ACTIVITY"
-sleep 6
+sleep 5
+if [ -z "$(adb shell pidof "$PACKAGE" | tr -d '\r' || true)" ]; then
+  echo "::warning::Bluetooth system dialog intercepted relaunch; dismissing and retrying once"
+  adb shell input keyevent KEYCODE_BACK || true
+  adb shell am start -W -n "$ACTIVITY"
+  sleep 5
+fi
 check_alive "second launch"
 
 # Include a real SQLite/ZIP instrumentation test: unlike JVM unit tests this
