@@ -53,4 +53,9 @@ adb shell am start -W -n "$ACTIVITY"
 sleep 6
 check_alive "second launch"
 
+# Include a real SQLite/ZIP instrumentation test: unlike JVM unit tests this
+# catches an empty communication.txt or broken Android database export.
+echo "Running Android instrumentation tests"
+gradle --no-daemon :app:connectedDebugAndroidTest
+
 echo "Android emulator startup smoke test passed"
