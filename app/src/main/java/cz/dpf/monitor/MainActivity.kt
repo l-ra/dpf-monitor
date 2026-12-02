@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private var dashboard = true
     private var days = 1
     private var lastGraphTime = 0L
+    private var graphGeneration = 0L
     private var firstWizardTriggered = false
     private var chooserActive = false
     private var chooserOpened = false
@@ -72,7 +73,13 @@ class MainActivity : Activity() {
         database = TelemetryDatabase.get(this)
         configureSystemBars()
         render()
-        database.purgeExpired()
+        // Reconcile historical results even if BLE/ECU is off and the monitor
+        // service does not start. Do not query up to 30 days of SQLite on UI.
+        Thread {
+            runCatching { store.reconcileHistoricalState() }
+                .onFailure { store.appendDiagnostic("HISTORICAL_RECONCILE error: " + it.message) }
+            runOnUiThread { if (!isFinishing) update() }
+        }.start()
         if (store.adapterAddress == null) handler.postDelayed({
             if (!isFinishing && !firstWizardTriggered) {
                 firstWizardTriggered = true
@@ -149,6 +156,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        graphGeneration++
         values.clear()
         graphs.clear()
         root = column().apply { setBackgroundColor(baseColor) }
@@ -202,6 +210,10 @@ class MainActivity : Activity() {
         values["phase"] = label("Zjišťuji stav…", 28f, green, true).also { hero.addView(it) }
         hero.addView(spacer(5))
         values["health"] = label("Čekám na řídicí jednotku", 13f, muted).also { hero.addView(it) }
+        values["outcome"] = label("", 12f, muted).also {
+            it.setPadding(0, dp(7), 0, 0)
+            hero.addView(it)
+        }
 
         val criterion = card(content)
         val first = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -278,6 +290,10 @@ class MainActivity : Activity() {
         val select = card(content)
         select.addView(label("Historie senzorů", 22f, white, true))
         select.addView(label("30denní retence, lokální měření bez cloudové služby.", 13f, muted))
+        values["coverage"] = label("Zjišťuji dostupný interval z databáze…", 12f, muted).also {
+            it.setPadding(0, dp(9), 0, dp(3))
+            select.addView(it)
+        }
         val interval = LinearLayout(this).apply { setPadding(0, dp(11), 0, 0) }
         for ((n, title) in listOf(1 to "24 h", 7 to "7 dnů", 30 to "30 dnů")) {
             interval.addView(label(title, 14f, if (n == days) baseColor else white, true).apply {
@@ -301,8 +317,12 @@ class MainActivity : Activity() {
         chart("Teploty výfuku · °C", listOf("22449B" to green, "22449A" to orange))
         chart("Hmotnost sazí · g", listOf("22208B" to blue, "22208C" to orange))
         chart("Kritérium regenerace · %", listOf("018B" to green), 0.0..100.0)
+        chart("Regenerace aktivní · 1 ano / 0 ne", listOf("018B_ACTIVE" to orange), 0.0..1.0)
         chart("Vzdálenost od regenerace · km", listOf("22208D" to blue))
         chart("Délka aktivní regenerace · s", listOf("22207D" to orange))
+        content.addView(label("Nulová nebo málo proměnlivá křivka může být správná, " +
+            "pokud v dostupných záznamech regenerace neprobíhala. Grafy nyní nepřekrývají výpadky spojení.", 12f, muted)
+            .apply { setPadding(dp(6), dp(3), dp(6), dp(14)) })
         val recent = card(content)
         recent.addView(label("Poslední události", 18f, white, true))
         values["events"] = label("—", 13f, muted).also {
@@ -319,7 +339,8 @@ class MainActivity : Activity() {
         "22449B" -> "Teplota B"
         "22208B" -> "Vypočtené saze"
         "22208C" -> "Naměřené saze"
-        "018B" -> "Spuštění (%)"
+        "018B" -> "Kritérium regenerace (%)"
+        "018B_ACTIVE" -> "Aktivní regenerace (0/1)"
         "22208D" -> "Vzdálenost"
         else -> "Běh regenerace"
     }
@@ -335,19 +356,31 @@ class MainActivity : Activity() {
             else BuildConfig.VERSION_NAME + "  •  ČEKÁ NA NASTAVENÍ"
         if (dashboard) {
             val phase = state.optString("phase", "UNKNOWN")
+            val flag = state.optString("flag", "UNKNOWN")
+            val inactiveNow = !stale && flag == "INACTIVE"
             val pair = when {
                 stale && store.adapterAddress == null -> "Čekám na adaptér" to muted
                 stale -> "Čekám na ECU" to muted
                 phase == "ACTIVE" -> "Regenerace probíhá" to orange
+                inactiveNow -> "Regenerace neprobíhá" to green
                 phase == "APPROACHING" -> "Blíží se regenerace" to orange
-                phase == "FINISH_PENDING" || phase == "COOL_DOWN" -> "Ověřuji dokončení" to blue
+                phase == "FINISH_PENDING" || phase == "COOL_DOWN" ->
+                    "Ověřuji dokončení" to blue
                 phase == "COMPLETED" -> "Dokončeno" to green
-                phase == "INTERRUPTED" -> "Možné přerušení" to red
-                phase == "UNRESOLVED" -> "Neověřený konec" to red
+                phase == "INTERRUPTED" -> "Poslední výsledek neověřen" to orange
+                phase == "UNRESOLVED" -> "Neověřený konec" to orange
                 phase == "IDLE" -> "Regenerace neprobíhá" to green
                 else -> "Stav neznámý" to muted
             }
             values["phase"]?.apply { text = pair.first; setTextColor(pair.second) }
+            values["outcome"]?.text = when (phase) {
+                "INTERRUPTED" -> "Historický cyklus: dříve označen jako možná přerušený. " +
+                    "Výsledek není totéž co aktuální stav motoru."
+                "UNRESOLVED", "FINISH_PENDING", "COOL_DOWN" ->
+                    "Historický cyklus: čekám na dostatečný důkaz dokončení."
+                "COMPLETED" -> "Poslední vyhodnocení: dokončení potvrzeno."
+                else -> ""
+            }
             values["health"]?.text = if (stale) store.linkState else
                 "ECU online · poslední měření před " + age + " s"
             values["criterion"]?.text = if (stale) "— %" else decimal(state, "trigger", 0, " %")
@@ -378,20 +411,39 @@ class MainActivity : Activity() {
                 }
             if (System.currentTimeMillis() - lastGraphTime > 10_000) {
                 lastGraphTime = System.currentTimeMillis()
-                val selectedDays = days
+                val selectedWindow = ChartWindow.endingAt(days, lastGraphTime)
+                val generation = graphGeneration
                 val currentGraphs = graphs.toList()
                 Thread {
-                    val series = runCatching {
-                        currentGraphs.map { entry ->
+                    val result = runCatching {
+                        val coverage = database.coverage(selectedWindow)
+                        val series = currentGraphs.map { entry ->
                             entry.second.map { item ->
                                 GraphSeries(readable(item.first), item.second,
-                                    database.points(item.first, selectedDays))
+                                    database.points(item.first, selectedWindow),
+                                    step = item.first == "018B_ACTIVE")
                             }
                         }
+                        coverage to series
                     }.getOrNull()
-                    if (series != null) runOnUiThread {
-                        if (!dashboard && selectedDays == days && graphs.size == series.size)
-                            graphs.forEachIndexed { index, item -> item.first.update(series[index]) }
+                    if (result != null) runOnUiThread {
+                        if (!dashboard && graphGeneration == generation) {
+                            val (coverage, series) = result
+                            val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm",
+                                Locale.forLanguageTag("cs-CZ"))
+                            values["coverage"]?.text = if (coverage.totalSamples == 0L)
+                                "Za vybraný interval nejsou uložena žádná měření."
+                            else "V rozsahu je " + coverage.totalSamples + " vzorků. " +
+                                "Dostupná data: " +
+                                fmt.format(Date(coverage.firstAt!!)) + " – " +
+                                fmt.format(Date(coverage.lastAt!!)) +
+                                ". Chybějící dny nejsou uměle doplňovány."
+                            if (graphs.size == series.size) {
+                                graphs.forEachIndexed { index, item ->
+                                    item.first.update(series[index], selectedWindow)
+                                }
+                            }
+                        }
                     }
                 }.start()
             }
