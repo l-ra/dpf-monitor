@@ -29,7 +29,8 @@ data class EngineView(
     val lastDurationSeconds: Long?,
     val partial: Boolean,
     val lastSampleAt: Long,
-    val dataAgeSeconds: Long
+    val dataAgeSeconds: Long,
+    val lastFlagAt: Long
 )
 
 /**
@@ -384,7 +385,8 @@ class RegenEngine {
             elapsed, elapsed?.let { max(0L, target - it) },
             estimateNext(now), activeSince, lastCompletedAt,
             lastDurationSeconds, pid?.partial ?: false,
-            last, if (last == 0L) Long.MAX_VALUE else max(0L, (now - last) / 1000)
+            last, if (last == 0L) Long.MAX_VALUE else max(0L, (now - last) / 1000),
+            pid?.timestamp ?: 0L
         )
     }
 
