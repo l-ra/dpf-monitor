@@ -42,6 +42,13 @@ class TelemetryChart(context: Context) : View(context) {
     private var window: ChartWindow = ChartWindow.endingAt(1, System.currentTimeMillis())
     var fixedRange: ClosedFloatingPointRange<Double>? = null
 
+    /** Set the new X axis immediately when the user changes range. */
+    fun setWindow(selectedWindow: ChartWindow) {
+        window = selectedWindow
+        lines = emptyList()
+        invalidate()
+    }
+
     fun update(series: List<GraphSeries>, selectedWindow: ChartWindow) {
         window = selectedWindow
         lines = series
