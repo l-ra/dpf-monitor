@@ -138,8 +138,8 @@ class TelemetryExportTest {
         val beforeView = preferences.getString("view", null)
         try {
             preferences.edit().putString("engine",
-                "{\\"phase\\":\\"INTERRUPTED\\",\\"activeSince\\":0}")
-                .putString("view", "{\\"phase\\":\\"INTERRUPTED\\"}").commit()
+                """{"phase":"INTERRUPTED","activeSince":0}""")
+                .putString("view", """{"phase":"INTERRUPTED"}""").commit()
             val store = LocalStore(ctx)
             assertTrue(store.reconcileHistoricalState(now + 100L))
             assertEquals("COMPLETED", store.view().getString("phase"))
