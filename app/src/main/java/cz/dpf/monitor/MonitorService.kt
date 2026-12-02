@@ -278,23 +278,26 @@ class MonitorService : Service() {
                     }
                     store.adapterName = client.connectedName?.takeIf { it.isNotBlank() } ?: store.adapterName ?: "OBDII"
                     store.setupComplete = true
-                    engine.onTripVerified()?.let(::inform)
                     store.updateLink("Monitoruji DPF")
                     diagnosticFailures = 0
                     backoff = 5_000L
                     scanAttempts = 0
                     val lastPoll = mutableMapOf<String, Long>()
                     val slow = listOf("22208D", "222089", "22207D", "220809", "22208B", "22208C")
-                    val fast = listOf("22449A", "22449B")
+                    val fast = listOf("010C", "22449A", "22449B")
                     while (running.get() && !requestReconnect.get()) {
                         val started = SystemClock.elapsedRealtime()
                         val now = System.currentTimeMillis()
                         val due = (fast + slow).filter {
-                            now - (lastPoll[it] ?: 0L) >= if (it in fast) 8_000L else 20_000L
+                            now - (lastPoll[it] ?: 0L) >= when (it) {
+                                "010C" -> 15_000L
+                                in fast -> 8_000L
+                                else -> 20_000L
+                            }
                         }
                         for (cmd in listOf("018B") + due.take(1)) {
                             if (!running.get() || requestReconnect.get()) break
-                            val raw = client.read(cmd, if (cmd == "018B") "7DF" else "7E0")
+                            val raw = client.read(cmd, if (cmd.startsWith("01")) "7DF" else "7E0")
                             val at = System.currentTimeMillis()
                             val observation = ObdProtocol.decode(cmd, raw, at)
                             telemetry.recordSample(store.vin, cmd, raw, observation, at)
@@ -331,7 +334,7 @@ class MonitorService : Service() {
                 } catch (e: Exception) {
                     store.appendDiagnostic("LINK ERROR: " + e.javaClass.simpleName + " " + e.message)
                     store.updateLink("Ztráta BLE / ECU · obnovuji")
-                    engine.onConnectionLost()?.let(::inform)
+                    engine.onConnectionLost(System.currentTimeMillis())?.let(::inform)
                     publish(engine, true)
                 } finally {
                     elm?.close()
@@ -346,7 +349,7 @@ class MonitorService : Service() {
                 backoff = minOf(backoff * 2, 30_000L)
             }
         } finally {
-            engine.onConnectionLost()?.let(::inform)
+            engine.onConnectionLost(System.currentTimeMillis())?.let(::inform)
             publish(engine, true)
             running.set(false)
             store.appendDiagnostic("SERVICE monitor worker finished")
