@@ -60,6 +60,23 @@ class LocalStore(context: Context) {
             s.optLong("lastActiveObservedAt"), s.optBoolean("nextTripWarningPending"),
             s.optDouble("startSoot").takeUnless { it.isNaN() }
         )
+        // Migrate erroneous 1.0.3 INTERRUPTED state using existing local ECU
+        // samples. The original event is retained and a correction is logged.
+        if (phase in setOf(RegenPhase.INTERRUPTED, RegenPhase.UNRESOLVED)) {
+            val corrections = history.reconcileFalseInterruptions(now)
+            val latest = corrections.lastOrNull()
+            if (latest != null &&
+                (engine.activeSince == 0L || latest.originalEventAt >= engine.activeSince)) {
+                engine.recoverHistoricalCompletion(latest.completedAt)
+                val updated = JSONObject(s.toString())
+                    .put("phase", RegenPhase.COMPLETED.name)
+                    .put("activeSince", 0L)
+                    .put("lastCompletedAt", latest.completedAt)
+                val view = view().put("phase", RegenPhase.COMPLETED.name)
+                p.edit().putString("engine", updated.toString())
+                    .putString("view", view.toString()).commit()
+            }
+        }
     }
 
     @Synchronized
