@@ -381,7 +381,9 @@ class MainActivity : Activity() {
         if (dashboard) {
             val phase = state.optString("phase", "UNKNOWN")
             val flag = state.optString("flag", "UNKNOWN")
-            val inactiveNow = !stale && flag == "INACTIVE"
+            val lastFlagAt = state.optLong("lastFlagAt", 0L)
+            val inactiveNow = !stale && flag == "INACTIVE" && lastFlagAt > 0L &&
+                System.currentTimeMillis() - lastFlagAt in 0L..30_000L
             val pair = when {
                 stale && store.adapterAddress == null -> "Čekám na adaptér" to muted
                 stale -> "Čekám na ECU" to muted
