@@ -165,47 +165,58 @@ class TelemetryDatabase private constructor(context: Context) :
     data class HistoricalCorrection(val originalEventAt: Long, val completedAt: Long)
 
     /**
-     * Correct false INTERRUPT decisions made by 1.0.3 when both ECU counters
-     * actually reset before the 90-second timeout. Keep the original incident
-     * in the audit history, add one idempotent correction event instead.
+     * Reconcile a false interruption only with stored positive physical
+     * evidence (ACTIVE 018B and two high-to-low counter transitions).
+     * Return PREVIOUSLY reconciled events too: 1.0.4 accidentally ignored an
+     * existing CORRECTED_COMPLETE on its next startup, leaving stale UI state.
      *
-     * This uses samples from a single 30-minute interval preceding each
-     * interruption and explicitly requires both high-to-low counter transitions
-     * and a recorded 018B ACTIVE frame.
+     * No evidence -> no fabricated completion. Some installations lost older
+     * telemetry on update; only a new read or a previously proven correction
+     * may alter that historical result.
      */
     @Synchronized
     fun reconcileFalseInterruptions(now: Long = System.currentTimeMillis()): List<HistoricalCorrection> {
         val db = writableDatabase
-        val interruptTimes = mutableListOf<Long>()
+        val interrupts = mutableListOf<Long>()
         db.rawQuery(
             "SELECT ts FROM events WHERE kind='INTERRUPT' AND ts>=? ORDER BY ts",
             arrayOf((now - RETENTION_MS).toString())
-        ).use { c -> while (c.moveToNext()) interruptTimes += c.getLong(0) }
+        ).use { cursor ->
+            while (cursor.moveToNext()) interrupts += cursor.getLong(0)
+        }
 
-        fun resetTime(command: String, from: Long, until: Long, high: Double, low: Double): Long? {
-            var observedHigh = false
-            var minTime: Long? = null
+        fun resetAt(command: String, from: Long, until: Long, high: Double, low: Double): Long? {
+            var highSeenAt: Long? = null
+            var reset: Long? = null
             db.rawQuery(
                 "SELECT ts,value FROM samples WHERE command=? AND ts BETWEEN ? AND ? " +
-                    "AND value IS NOT NULL ORDER BY ts",
+                    "AND quality!='error' AND value IS NOT NULL ORDER BY ts",
                 arrayOf(command, from.toString(), until.toString())
             ).use { c ->
                 while (c.moveToNext()) {
+                    val ts = c.getLong(0)
                     val value = c.getDouble(1)
-                    if (value >= high) observedHigh = true
-                    if (observedHigh && value <= low && minTime == null) minTime = c.getLong(0)
+                    if (value >= high) highSeenAt = ts
+                    if (highSeenAt != null && ts > highSeenAt!! &&
+                        value <= low && reset == null) reset = ts
                 }
             }
-            return minTime
+            return reset
         }
-        val fixed = mutableListOf<HistoricalCorrection>()
-        for (originalAt in interruptTimes) {
+
+        val corrected = mutableListOf<HistoricalCorrection>()
+        for (originalAt in interrupts) {
             val marker = "original_event=" + originalAt
-            val exists = db.rawQuery(
-                "SELECT 1 FROM events WHERE kind='CORRECTED_COMPLETE' AND message LIKE ? LIMIT 1",
-                arrayOf("%" + marker + "%")
-            ).use { it.moveToFirst() }
-            if (exists) continue
+            val previous = db.rawQuery(
+                "SELECT message FROM events WHERE kind='CORRECTED_COMPLETE' AND message LIKE ? " +
+                    "ORDER BY ts DESC LIMIT 1", arrayOf("%" + marker + "%")
+            ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            if (previous != null) {
+                val completed = Regex("completed_at=(\\d+)").find(previous)
+                    ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: originalAt
+                corrected += HistoricalCorrection(originalAt, completed)
+                continue
+            }
             val from = originalAt - 30 * 60_000L
             val until = originalAt + 2 * 60_000L
             val active = db.rawQuery(
@@ -214,17 +225,15 @@ class TelemetryDatabase private constructor(context: Context) :
                 arrayOf(from.toString(), until.toString())
             ).use { it.moveToFirst() }
             if (!active) continue
-            val distance = resetTime("22208D", from, until, 10.0, 2.0) ?: continue
-            val time = resetTime("222089", from, until, 180.0, 45.0) ?: continue
-            val completedAt = maxOf(distance, time)
-            recordEvent(
-                "CORRECTED_COMPLETE",
-                "Původní přerušení opraveno: ECU prokazatelně resetovala oba čítače; " + marker,
-                now
-            )
-            fixed += HistoricalCorrection(originalAt, completedAt)
+            val distance = resetAt("22208D", from, until, 10.0, 2.0) ?: continue
+            val elapsed = resetAt("222089", from, until, 180.0, 45.0) ?: continue
+            val completed = maxOf(distance, elapsed)
+            recordEvent("CORRECTED_COMPLETE",
+                "Potvrzeno dokončení po dřívějším falešném přerušení; " +
+                    marker + "; completed_at=" + completed, now)
+            corrected += HistoricalCorrection(originalAt, completed)
         }
-        return fixed
+        return corrected
     }
 
     @Synchronized
