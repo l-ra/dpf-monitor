@@ -54,7 +54,11 @@ class LocalStore(context: Context) {
             phase, s.optLong("activeSince"), s.optLong("lastCompletedAt"),
             s.optLong("lastDurationSeconds").takeIf { it > 0 },
             s.optDouble("lastDistanceBefore").takeUnless { it.isNaN() },
-            s.optDouble("lastTimeBefore").takeUnless { it.isNaN() }, now
+            s.optDouble("lastTimeBefore").takeUnless { it.isNaN() }, now,
+            s.optBoolean("distanceReset"), s.optBoolean("timeReset"),
+            s.optBoolean("endObserved"), s.optLong("disconnectSince"),
+            s.optLong("lastActiveObservedAt"), s.optBoolean("nextTripWarningPending"),
+            s.optDouble("startSoot").takeUnless { it.isNaN() }
         )
     }
 
@@ -67,6 +71,13 @@ class LocalStore(context: Context) {
             .put("lastDurationSeconds", engine.lastDurationSeconds ?: 0L)
             .put("lastDistanceBefore", engine.lastDistanceBefore)
             .put("lastTimeBefore", engine.lastTimeBefore)
+            .put("distanceReset", engine.resetDistance)
+            .put("timeReset", engine.resetTime)
+            .put("endObserved", engine.endObserved)
+            .put("disconnectSince", engine.disconnectSince)
+            .put("lastActiveObservedAt", engine.lastActiveObservedAt)
+            .put("nextTripWarningPending", engine.nextTripWarningPending)
+            .put("startSoot", engine.startSoot)
         val v = JSONObject()
             .put("phase", view.phase.name).put("flag", view.flag.name)
             .put("trigger", view.triggerPercent).put("distance", view.distanceKm)
