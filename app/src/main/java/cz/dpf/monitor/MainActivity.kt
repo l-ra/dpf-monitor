@@ -340,7 +340,7 @@ class MainActivity : Activity() {
                 stale -> "Čekám na ECU" to muted
                 phase == "ACTIVE" -> "Regenerace probíhá" to orange
                 phase == "APPROACHING" -> "Blíží se regenerace" to orange
-                phase == "COOL_DOWN" -> "Ověřuji dokončení" to blue
+                phase == "FINISH_PENDING" || phase == "COOL_DOWN" -> "Ověřuji dokončení" to blue
                 phase == "COMPLETED" -> "Dokončeno" to green
                 phase == "INTERRUPTED" -> "Možné přerušení" to red
                 phase == "UNRESOLVED" -> "Neověřený konec" to red
