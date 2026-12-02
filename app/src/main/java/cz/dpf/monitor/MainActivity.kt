@@ -76,7 +76,17 @@ class MainActivity : Activity() {
         // Reconcile historical results even if BLE/ECU is off and the monitor
         // service does not start. Do not query up to 30 days of SQLite on UI.
         Thread {
-            runCatching { store.reconcileHistoricalState() }
+            runCatching {
+                val coverage = database.coverage(
+                    ChartWindow.endingAt(30, System.currentTimeMillis())
+                )
+                store.appendDiagnostic(
+                    "STORAGE startup retainedRows=" + coverage.totalSamples +
+                        " firstAt=" + (coverage.firstAt ?: 0L) +
+                        " lastAt=" + (coverage.lastAt ?: 0L)
+                )
+                store.reconcileHistoricalState()
+            }
                 .onFailure { store.appendDiagnostic("HISTORICAL_RECONCILE error: " + it.message) }
             runOnUiThread { if (!isFinishing) update() }
         }.start()
