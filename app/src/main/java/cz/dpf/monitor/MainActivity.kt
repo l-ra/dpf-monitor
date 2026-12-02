@@ -315,13 +315,18 @@ class MainActivity : Activity() {
             graphs.add(graph to sensors)
         }
         chart("Teploty výfuku · °C", listOf("22449B" to green, "22449A" to orange))
-        chart("Hmotnost sazí · g", listOf("22208B" to blue, "22208C" to orange))
+        chart("Vypočtená hmotnost sazí · g", listOf("22208B" to blue))
+        chart("Druhý údaj sazí · 22208C (neověřená interpretace)",
+            listOf("22208C" to orange))
         chart("Kritérium regenerace · %", listOf("018B" to green), 0.0..100.0)
         chart("Regenerace aktivní · 1 ano / 0 ne", listOf("018B_ACTIVE" to orange), 0.0..1.0)
         chart("Vzdálenost od regenerace · km", listOf("22208D" to blue))
+        chart("Čas od poslední regenerace · s", listOf("222089" to green))
         chart("Délka aktivní regenerace · s", listOf("22207D" to orange))
         content.addView(label("Nulová nebo málo proměnlivá křivka může být správná, " +
-            "pokud v dostupných záznamech regenerace neprobíhala. Grafy nyní nepřekrývají výpadky spojení.", 12f, muted)
+            "pokud v dostupných záznamech regenerace neprobíhala. Údaj 22208C ukazuje " +
+            "záporné hodnoty a jeho převod zatím nelze považovat za ověřený. " +
+            "Grafy nepřekrývají výpadky spojení.", 12f, muted)
             .apply { setPadding(dp(6), dp(3), dp(6), dp(14)) })
         val recent = card(content)
         recent.addView(label("Historie regenerací", 18f, white, true))
@@ -342,6 +347,8 @@ class MainActivity : Activity() {
         "22449A" -> "Teplota A"
         "22449B" -> "Teplota B"
         "22208B" -> "Vypočtené saze"
+        "222089" -> "Čas od regenerace"
+        "22207D" -> "Délka aktivní fáze"
         "22208C" -> "Naměřené saze"
         "018B" -> "Kritérium regenerace (%)"
         "018B_ACTIVE" -> "Aktivní regenerace (0/1)"
