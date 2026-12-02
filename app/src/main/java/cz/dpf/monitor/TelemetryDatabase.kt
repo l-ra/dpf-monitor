@@ -368,7 +368,13 @@ class TelemetryDatabase private constructor(context: Context) :
             }
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("README.txt"))
+            val coverage = coverage(ChartWindow.endingAt(30, now))
             val note = "DPF Monitor diagnostic export\n" +
+                "Retained sample rows: " + coverage.totalSamples + "\n" +
+                "First saved sample UTC: " +
+                    (coverage.firstAt?.let(::iso) ?: "none") + "\n" +
+                "Last saved sample UTC: " +
+                    (coverage.lastAt?.let(::iso) ?: "none") + "\n" +
                 "communication.txt includes live BLE logs and reconstructed original raw ECU replies.\n" +
                 "Retention: last 30 days, cut-off UTC " + iso(now - RETENTION_MS) + "\n" +
                 "Sensitive: exported data may include VIN, vehicle telemetry and exact times.\n" +
