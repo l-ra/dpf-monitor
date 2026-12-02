@@ -1,29 +1,27 @@
-# DPF Monitor 1.0.3 — automatické obnovení Bluetooth
+# DPF Monitor 1.0.4 – korektní vyhodnocení konce regenerace a úplná diagnostika
 
-Hlavní oprava: po ukončení jízdy, usnutí adaptéru nebo přerušení BLE může aplikace další jízdu automaticky obnovit bez nového systémového párování. Oprava vychází z diagnostiky v1.0.2 z 22.–23. 11. 2026.
+## Oprava vyhodnocení regenerace
 
-## Změny
+Na cestě 2026-12-02 nastal reset DID \`222089\` v čase 08:52:50 UTC **mezi prvním a druhým rámcem 018B PASSIVE**; reset DID \`22208D\` přišel v 08:53:09 UTC. Starý algoritmus při vstupu do COOL_DOWN přepsal předchozí hodnotu čítače již resetovanou nulou, a v 08:54:22 UTC proto chybně ohlásil pravděpodobné přerušení. Data ECU jednoznačně dokládají dokončení.
 
-- Při CDM disappeared události se foreground monitor již nezastavuje.
-- Aktivní BLE scan před reconnectem kontroluje původní MAC. Pokud adaptér vysílá pod novou adresou, aplikace může jediného kandidáta vyzkoušet, ale adresu uloží pouze po ověření **shodného, dříve uloženého VIN**. Při více kandidátech nedojde k přepárování.
-- PendingIntent BLE scan dovolí systému probudit aplikaci při další BLE reklamě, vedle stávajícího Companion Device Manager.
-- Po BOOT_COMPLETED, aktualizaci aplikace a zapnutí Bluetooth se registrují obě pozorování a pokud je to dovoleno, restartuje monitorovací služba.
-- Opakování spojení má omezený backoff do 30 s; při chybějící reklamě se jen občas pokusí o přímé GATT spojení.
-- Příkaz v menu Znovu připojit nyní skutečně ukončí starou GATT session a spustí nové hledání adaptéru.
-- Samostatný stav BLE offline / ECU spí / živý monitoring; staré hodnoty nejsou vydávány za aktuální.
-- Rozšířená diagnostika obsahuje spouštěcí události služby, GATT status, BLE scanning, boot a případné ověřené změny BLE adresy.
-- Nové jednotkové testy bezpečného výběru BLE kandidátů a validace VIN. Dosavadní grafy, alarmy a 30denní databáze jsou zachované.
+- Stavový automat používá perzistentní důkazní údaje pro každou regeneraci. Hodnoty před resetem a potvrzené resety se **latchují již ve fázi ACTIVE**, nikoliv až po přechodu na PASSIVE.
+- Nový stav **FINISH_PENDING** po skončení aktivní fáze. Samotné vypršení časového limitu bez důkazu resetů nastaví **UNRESOLVED**, nikoliv INTERRUPTED.
+- Úspěšné dokončení je doloženo nezávislými resetovanými \`22208D\` i \`222089\` a skončením aktivní indikace; oba resety mohou přijít v libovolném pořadí nebo při pozdější jízdě.
+- Při krátkém BLE reconnectu se nespouští upozornění na „novou jízdu“. Nová jízda vyžaduje validní RPM z \`010C\` a od posledního výpadku alespoň 15 minut; před rozhodnutím se počká na aktuální ECU čítače.
+- Pravděpodobné přerušení lze oznámit až po potvrzené další jízdě s nenulovanými čítači, vysokými sazemi a neaktivním \`018B\`.
+- Pokud historická událost INTERRUPT z v1.0.3 odporuje uložené telemetrii (v intervalu 30 minut před událostí jsou prokazatelné obě resetovací sekvence a aktivní 018B), přidá se jednorázová opravná událost **CORRECTED_COMPLETE**. Původní událost zůstává kvůli auditu, nejnovější stav se opraví.
 
-## Výchozí incident
+## Diagnostika – communication.txt
 
-V přiložených logách bylo 211 chyb linky: 163 timeoutů a 45 GATT status 147. Dalších 2 případů se týkala nedostupná ECU při existujícím BLE spojení a 1 timeout příkazu ELM. Po opětovné manuální asociaci komunikace fungovala.
+Uživatel poskytl export v1.0.3 s 45 199 řádky telemetry.csv, ale **communication.txt měl nulovou délku**.
 
-Podrobnosti: [docs/incident-2026-11-23-ble-reconnect.md](incident-2026-11-23-ble-reconnect.md). Původní log není v veřejném repozitáři kvůli obsaženému VIN.
+- Každá nová diagnostická odpověď ECU se ukládá atomicky do \`samples\` i \`communications\` v jedné databázové transakci, včetně chybových odpovědí.
+- Export communication.txt zahrnuje jak záznamy provozního/ELM/BLE loggeru, tak **zrekonstruované TX/RX** ze všech původních řádků \`samples\` (proto nejsou ztracena ani starší měření, která neměla přímý textový log). Některé řádky se mohou překrývat, což je v souboru výslovně označeno.
+- Stávající soukromá SQLite databáze a 30denní retence zůstávají zachovány, bez migrace schématu. Export ZIP se streamuje přímo do vybraného úložiště.
+- Android instrumentační test přímo ověřuje, že communication.txt není prázdný **ani při prázdné tabulce communications**, a testuje atomický zápis do obou tabulek i retrospektivní opravu falešné události.
 
-## Důležitá omezení a ověření
+## Zachováno
 
-Tato verze zlepšuje zotavení, ale nepředstavuje garanci 100% provozu na pozadí. Android může po Force stop zakázat automatické spuštění a fyzický adaptér bez napájení ani reklamy není možné vyhledat. Změna adresy s ověřeným VIN potvrzuje pouze identitu automobilu, nikoli kryptografickou identitu donglu.
+BLE automatické připojování v1.0.3, VIN, notifikace spuštění, dashboard, grafy a podpis APK. Aktualizaci provést přes existující 1.0.3 bez odinstalace.
 
-Po instalaci přes v1.0.2 **neodinstalovávat aplikaci**; stabilní release podpis má zachovat VIN, CDM asociaci i uloženou historii. Na telefonu povolit Bluetooth, notifikace, neomezený provoz na pozadí. Provést alespoň 3 následující jízdy bez otevření UI a z diagnostiky ověřit automatické připojení, každou cestu a obnovu po vypnutí zapalování.
-
-CI testuje Kotlin unit tests a Android 15 emulator startup; konkrétní fyzický dongle se ověří až další reálnou jízdou.
+Poznámka: Android emulator ověřuje aplikaci a lokální databázi, nikoliv skutečný VAG/ELM hardware. Diagnostické ZIP soubory mohou obsahovat VIN – do veřejného repozitáře se nepřidávají.
