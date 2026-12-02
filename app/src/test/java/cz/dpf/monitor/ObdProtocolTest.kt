@@ -43,53 +43,154 @@ class ObdProtocolTest {
 
 class RegenEngineTest {
     private fun sample(cmd: String, at: Long, n: Double? = null, flag: RegenFlag? = null) =
-        SensorValue(cmd, at, number = n, flag = flag, triggerPercent = if (cmd == "018B") 100.0 else null)
+        SensorValue(cmd, at, number = n, flag = flag,
+            triggerPercent = if (cmd == "018B") 100.0 else null)
 
-    @Test fun confirmsCompletionAfterBothCountersReset() {
+    private fun start(engine: RegenEngine, t: Long) {
+        engine.consume(sample("22208D", t, 180.0))
+        engine.consume(sample("222089", t + 100, 19_000.0))
+        engine.consume(sample("22208B", t + 150, 24.0))
+        engine.consume(sample("018B", t + 300, flag = RegenFlag.ACTIVE))
+        assertEquals(EventKind.START,
+            engine.consume(sample("018B", t + 1500, flag = RegenFlag.ACTIVE)).single().kind)
+    }
+
+    @Test fun ordinaryFinishRequiresTwoIndependentResets() {
+        val t = 1_000_000L
         val e = RegenEngine()
-        val t = 1000000L
-        e.consume(sample("22208D", t, 187.3))
-        e.consume(sample("222089", t, 23980.0))
-        e.consume(sample("018B", t, flag = RegenFlag.INACTIVE))
-        e.consume(sample("018B", t + 1500, flag = RegenFlag.ACTIVE))
-        assertEquals(1, e.consume(sample("018B", t + 3000, flag = RegenFlag.ACTIVE)).size)
-        assertEquals(RegenPhase.ACTIVE, e.phase)
-        e.consume(sample("018B", t + 1035000, flag = RegenFlag.PASSIVE))
-        e.consume(sample("018B", t + 1036500, flag = RegenFlag.PASSIVE))
-        assertEquals(RegenPhase.COOL_DOWN, e.phase)
-        assertTrue(e.consume(sample("22208D", t + 1040000, 0.1)).isEmpty())
-        val done = e.consume(sample("222089", t + 1041000, 14.0))
+        start(e, t)
+        e.consume(sample("018B", t + 1_030_000, flag = RegenFlag.PASSIVE))
+        e.consume(sample("018B", t + 1_031_500, flag = RegenFlag.PASSIVE))
+        assertEquals(RegenPhase.FINISH_PENDING, e.phase)
+        assertTrue(e.consume(sample("22208D", t + 1_033_000, 0.1)).isEmpty())
+        val done = e.consume(sample("222089", t + 1_034_000, 14.0))
         assertEquals(EventKind.COMPLETE, done.single().kind)
         assertEquals(RegenPhase.COMPLETED, e.phase)
     }
-    @Test fun noCompletionWithoutResets() {
+
+    @Test fun realDecemberSecondTraceTimeResetsBetweenPassiveFrames() {
+        // Genuine 2026-12-02 samples: exact ordering, values and UTC times
+        // from the supplied v1.0.3 diagnostic ZIP; no VIN is stored in this test.
+        val at: (String) -> Long = { java.time.Instant.parse("2026-12-02T" + it + "Z").toEpochMilli() }
         val e = RegenEngine()
-        val t = 1000000L
-        e.consume(sample("22208D", t, 180.0))
-        e.consume(sample("222089", t, 20000.0))
-        e.consume(sample("018B", t, flag = RegenFlag.ACTIVE))
-        e.consume(sample("018B", t + 1500, flag = RegenFlag.ACTIVE))
-        e.consume(sample("018B", t + 6000, flag = RegenFlag.INACTIVE))
-        e.consume(sample("018B", t + 7500, flag = RegenFlag.INACTIVE))
-        e.consume(sample("22208D", t + 100000, 181.0))
-        val result = e.consume(sample("222089", t + 101000, 20100.0))
-        assertEquals(EventKind.INTERRUPT, result.single().kind)
+        e.consume(sample("22208D", at("08:36:08.000"), 200.0))
+        e.consume(sample("222089", at("08:36:09.000"), 18_000.0))
+        e.consume(sample("018B", at("08:36:13.000"), flag = RegenFlag.ACTIVE))
+        e.consume(sample("018B", at("08:36:14.690"), flag = RegenFlag.ACTIVE))
+        e.consume(sample("222089", at("08:52:27.603"), 19_978.0))
+        e.consume(sample("22208D", at("08:52:47.181"), 214.3))
+        e.consume(sample("018B", at("08:52:48.156"), flag = RegenFlag.ACTIVE))
+        e.consume(sample("018B", at("08:52:49.633"), flag = RegenFlag.PASSIVE))
+        // Critical counter reset occurred before second passive frame.
+        e.consume(sample("222089", at("08:52:50.116"), 0.0))
+        assertTrue(e.resetTime)
+        e.consume(sample("018B", at("08:52:51.224"), flag = RegenFlag.PASSIVE))
+        assertEquals(RegenPhase.FINISH_PENDING, e.phase)
+        assertTrue(e.consume(sample("22207D", at("08:52:56.132"), 0.0)).isEmpty())
+        val result = e.consume(sample("22208D", at("08:53:09.681"), 0.3))
+        assertEquals(EventKind.COMPLETE, result.single().kind)
+        assertEquals(RegenPhase.COMPLETED, e.phase)
+        // Old implementation generated INTERRUPT here at 08:54:22 UTC.
+        assertFalse(e.consume(sample("018B", at("08:54:22.662"),
+            flag = RegenFlag.INACTIVE)).any { it.kind == EventKind.INTERRUPT })
     }
-    @Test fun disconnectionIsUnresolvedNotInterrupted() {
-        val e = RegenEngine()
-        e.consume(sample("018B", 1_000_000, flag = RegenFlag.ACTIVE))
-        e.consume(sample("018B", 1_001_500, flag = RegenFlag.ACTIVE))
-        assertEquals(EventKind.UNRESOLVED, e.onConnectionLost()!!.kind)
+
+    @Test fun counterResetInReverseOrderAlsoCompletes() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        e.consume(sample("22208D", t + 900_000, 0.4))
+        e.consume(sample("018B", t + 900_100, flag = RegenFlag.INACTIVE))
+        e.consume(sample("018B", t + 900_200, flag = RegenFlag.INACTIVE))
+        assertEquals(RegenPhase.FINISH_PENDING, e.phase)
+        assertEquals(EventKind.COMPLETE, e.consume(sample("222089", t + 900_500, 7.0))
+            .single().kind)
+    }
+
+    @Test fun ninetySecondsWithoutCounterResetIsUnresolvedNotInterrupted() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        e.consume(sample("018B", t + 10_000, flag = RegenFlag.INACTIVE))
+        e.consume(sample("018B", t + 11_500, flag = RegenFlag.INACTIVE))
+        e.consume(sample("22208D", t + 101_000, 181.0))
+        val events = e.consume(sample("222089", t + 135_000, 19_200.0))
         assertEquals(RegenPhase.UNRESOLVED, e.phase)
-        assertEquals(EventKind.NEXT_TRIP_WARNING, e.onTripVerified()!!.kind)
-        assertNull(e.onTripVerified())
+        assertEquals(EventKind.UNRESOLVED, events.single().kind)
+        assertFalse(events.any { it.kind == EventKind.INTERRUPT })
     }
+
+    @Test fun fifteenSecondBleReconnectDoesNotBecomeNextTrip() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        assertEquals(EventKind.UNRESOLVED, e.onConnectionLost(t + 60_000)!!.kind)
+        assertEquals(RegenPhase.UNRESOLVED, e.phase)
+        assertNull(e.onTripVerified())
+        e.consume(sample("22208D", t + 75_000, 183.0))
+        e.consume(sample("222089", t + 76_000, 19_100.0))
+        val resumed = e.consume(sample("018B", t + 76_300, flag = RegenFlag.ACTIVE)) +
+            e.consume(sample("018B", t + 77_800, flag = RegenFlag.ACTIVE)) +
+            e.consume(sample("010C", t + 79_000, 2000.0))
+        assertEquals(RegenPhase.ACTIVE, e.phase)
+        assertTrue(resumed.none { it.kind == EventKind.NEXT_TRIP_WARNING || it.kind == EventKind.START })
+    }
+
+    @Test fun delayedResetOnNextDayConfirmsCompletion() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        e.consume(sample("22208D", t + 16_000, 152.3))
+        e.consume(sample("222089", t + 17_000, 22_505.0))
+        e.onConnectionLost(t + 1_000_000)
+        val next = t + 15 * 3_600_000L
+        e.consume(sample("018B", next, flag = RegenFlag.INACTIVE))
+        e.consume(sample("018B", next + 1_500, flag = RegenFlag.INACTIVE))
+        e.consume(sample("22208D", next + 2_000, 0.0))
+        val result = e.consume(sample("222089", next + 3_000, 42.0))
+        assertEquals(EventKind.COMPLETE, result.single().kind)
+        assertTrue(e.consume(sample("010C", next + 4_000, 1250.0))
+            .none { it.kind == EventKind.NEXT_TRIP_WARNING || it.kind == EventKind.INTERRUPT })
+    }
+
+    @Test fun trueNewTripWithHighCountersAndSootCanWarnOfInterruption() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        e.onConnectionLost(t + 1_000_000)
+        val next = t + 5 * 3_600_000L
+        e.consume(sample("018B", next + 1_000, flag = RegenFlag.INACTIVE))
+        e.consume(sample("018B", next + 2_000, flag = RegenFlag.INACTIVE))
+        e.consume(sample("22208D", next + 3_000, 185.0))
+        e.consume(sample("222089", next + 4_000, 22_000.0))
+        e.consume(sample("22208B", next + 5_000, 19.0))
+        val events = e.consume(sample("010C", next + 6_000, 1300.0))
+        assertEquals(EventKind.INTERRUPT, events.single().kind)
+        assertEquals(RegenPhase.INTERRUPTED, e.phase)
+    }
+
+    @Test fun persistedResetFlagSurvivesProcessRestart() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        e.consume(sample("018B", t + 10_000, flag = RegenFlag.PASSIVE))
+        e.consume(sample("222089", t + 11_000, 0.0))
+        val second = RegenEngine()
+        second.restore(RegenPhase.ACTIVE, e.activeSince, 0, null,
+            e.lastDistanceBefore, e.lastTimeBefore, t + 15_000,
+            savedTimeReset = e.resetTime, savedEndObserved = e.endObserved)
+        second.consume(sample("018B", t + 16_000, flag = RegenFlag.PASSIVE))
+        second.consume(sample("018B", t + 17_500, flag = RegenFlag.PASSIVE))
+        assertEquals(EventKind.COMPLETE, second.consume(sample("22208D", t + 18_000, 0.1))
+            .single().kind)
+    }
+
     @Test fun estimateFinishUsesKnownReference() {
+        val e = RegenEngine(); val t = 1_000_000L
+        start(e, t)
+        e.consume(sample("22207D", t + 100_000, 100.0))
+        assertEquals(936L, e.snapshot(t + 100_100).remainingSeconds)
+    }
+
+    @Test fun historicalCorrectionOverridesOldFalseState() {
         val e = RegenEngine()
-        val t = 1_000_000L
-        e.consume(sample("018B", t, flag = RegenFlag.ACTIVE))
-        e.consume(sample("018B", t + 1500, flag = RegenFlag.ACTIVE))
-        e.consume(sample("22207D", t + 100000, 100.0))
-        assertEquals(936L, e.snapshot(t + 100100).remainingSeconds)
+        e.restore(RegenPhase.INTERRUPTED, 100000L, 0, null, 220.0, 20_000.0, 500000L)
+        e.recoverHistoricalCompletion(450000L)
+        assertEquals(RegenPhase.COMPLETED, e.phase)
+        assertEquals(450000L, e.lastCompletedAt)
     }
 }
