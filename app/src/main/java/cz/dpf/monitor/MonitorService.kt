@@ -153,7 +153,7 @@ class MonitorService : Service() {
                 store.linkState + " · poslední měření není aktuální"
             else when (v.phase) {
                 RegenPhase.ACTIVE -> "Regenerace běží · " + (v.elapsedSeconds ?: 0) / 60 + " min"
-                RegenPhase.COOL_DOWN -> "Regenerace dobíhá · ověřuji reset čítačů"
+                RegenPhase.COOL_DOWN, RegenPhase.FINISH_PENDING -> "Regenerace dobíhá · ověřuji reset čítačů"
                 RegenPhase.UNRESOLVED -> "Minulé dokončení neověřeno"
                 RegenPhase.INTERRUPTED -> "Pravděpodobně přerušená regenerace"
                 else -> "DPF " + (v.triggerPercent?.toInt()?.toString() ?: "?") + " % · " +
