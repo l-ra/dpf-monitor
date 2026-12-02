@@ -166,7 +166,7 @@ class RegenEngine {
     private fun beginNewSession(at: Long) {
         activeSince = at
         lastActiveObservedAt = at
-        lastDistanceBefore = values["22208D"]?.takeIf { at - it.timestamp in 0..120_000L }
+        lastDistanceBefore = values["22208D"]?.takeIf { at - it.timestamp in 0L..120_000L }
             ?.number?.takeIf { it >= 10.0 }
         lastTimeBefore = values["222089"]?.takeIf { at - it.timestamp in 0..120_000L }
             ?.number?.takeIf { it >= 180.0 }
@@ -282,8 +282,8 @@ class RegenEngine {
         // never lose that evidence when entering FINISH_PENDING later.
         if (activeSince > 0 && phase in pendingPhases && endObserved &&
             offConfirmed && resetDistance && resetTime) {
-            val duration = max(0, ((lastActiveObservedAt.takeIf { it > 0 } ?: now) - activeSince) / 1000)
-            if (duration in 180..3600) {
+            val duration = max(0L, ((lastActiveObservedAt.takeIf { it > 0 } ?: now) - activeSince) / 1000)
+            if (duration in 180L..3600L) {
                 lastDurationSeconds = duration
                 durations.addLast(duration)
                 while (durations.size > 20) durations.removeFirst()
@@ -336,7 +336,9 @@ class RegenEngine {
                 val unresolved = "Předchozí regenerace nebyla potvrzena; ověřuji ECU."
                 val definiteNonReset = !resetDistance && !resetTime &&
                     (dist.number ?: 0.0) > 10 && (time.number ?: 0.0) > 180 &&
-                    (values["22208B"]?.number ?: 0.0) > 12
+                    (values["22208B"]?.takeIf {
+                        it.timestamp > disconnectSince && now - it.timestamp < 120_000L
+                    }?.number ?: 0.0) > 12
                 if (definiteNonReset) {
                     phase = RegenPhase.INTERRUPTED
                     events += EngineEvent(
