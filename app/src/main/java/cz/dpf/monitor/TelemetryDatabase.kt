@@ -76,6 +76,11 @@ class TelemetryDatabase private constructor(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
+    /**
+     * Record the decoded observation and its exact OBD request/reply together.
+     * This is independent of the BLE/ELM callback logger. If the callback never
+     * emits text, the communications table still receives every OBD response.
+     */
     @Synchronized
     fun recordSample(vin: String?, cmd: String, raw: String, sample: SensorValue?, timestamp: Long = System.currentTimeMillis()) {
         val db = writableDatabase
@@ -84,23 +89,38 @@ class TelemetryDatabase private constructor(context: Context) :
             sample.partial -> "partial"
             else -> "complete"
         }
-        db.compileStatement(
-            "INSERT INTO samples(ts,vin,command,value,unit,quality,flag,trigger_pct,payload_hex,reply) VALUES(?,?,?,?,?,?,?,?,?,?)"
-        ).use { stmt ->
-            stmt.bindLong(1, timestamp)
-            bindStringOrNull(stmt, 2, vin)
-            stmt.bindString(3, cmd)
-            if (sample?.number == null) stmt.bindNull(4) else stmt.bindDouble(4, sample.number)
-            bindStringOrNull(stmt, 5, unitFor(cmd))
-            stmt.bindString(6, quality)
-            bindStringOrNull(stmt, 7, sample?.flag?.name)
-            if (sample?.triggerPercent == null) stmt.bindNull(8) else stmt.bindDouble(8, sample.triggerPercent)
-            bindStringOrNull(stmt, 9, sample?.rawHex)
-            stmt.bindString(10, raw)
-            stmt.executeInsert()
+        db.beginTransaction()
+        try {
+            db.compileStatement(
+                "INSERT INTO samples(ts,vin,command,value,unit,quality,flag,trigger_pct,payload_hex,reply) VALUES(?,?,?,?,?,?,?,?,?,?)"
+            ).use { stmt ->
+                stmt.bindLong(1, timestamp)
+                bindStringOrNull(stmt, 2, vin)
+                stmt.bindString(3, cmd)
+                if (sample?.number == null) stmt.bindNull(4) else stmt.bindDouble(4, sample.number)
+                bindStringOrNull(stmt, 5, unitFor(cmd))
+                stmt.bindString(6, quality)
+                bindStringOrNull(stmt, 7, sample?.flag?.name)
+                if (sample?.triggerPercent == null) stmt.bindNull(8) else stmt.bindDouble(8, sample.triggerPercent)
+                bindStringOrNull(stmt, 9, sample?.rawHex)
+                stmt.bindString(10, raw)
+                stmt.executeInsert()
+            }
+            db.compileStatement("INSERT INTO communications(ts,message) VALUES(?,?)").use { stmt ->
+                stmt.bindLong(1, timestamp)
+                stmt.bindString(2, communicationLine(cmd, raw, quality))
+                stmt.executeInsert()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         purgeIfDue(timestamp)
     }
+
+    private fun communicationLine(command: String, raw: String, quality: String): String =
+        "OBD TX=" + command + " RX=" +
+            raw.replace("\r", "\\r").replace("\n", "\\n") + " quality=" + quality
 
     @Synchronized
     fun recordCommunication(message: String, timestamp: Long = System.currentTimeMillis()) {
@@ -188,15 +208,32 @@ class TelemetryDatabase private constructor(context: Context) :
             writeCsv(zip, "events.csv", "ts_utc,kind,message",
                 "SELECT ts,kind,message FROM events ORDER BY ts")
             zip.putNextEntry(ZipEntry("communication.txt"))
+            // Existing installations may have zero communications rows (observed
+            // in 1.0.3). Always reconstruct all raw OBD TX/RX from samples,
+            // including historical data collected before this fix.
+            zip.write("# DPF Monitor communication trace; timestamps UTC\n".toByteArray(StandardCharsets.UTF_8))
+            zip.write("# Recorded BLE/ELM control and lifecycle messages\n".toByteArray(StandardCharsets.UTF_8))
             readableDatabase.rawQuery("SELECT ts,message FROM communications ORDER BY ts", null).use { c ->
                 while (c.moveToNext()) {
-                    val line = iso(c.getLong(0)) + " " + c.getString(1) + "\n"
+                    val line = iso(c.getLong(0)) + " " + c.getString(1).replace("\r", "\\r").replace("\n", "\\n") + "\n"
+                    zip.write(line.toByteArray(StandardCharsets.UTF_8))
+                }
+            }
+            zip.write("# Complete OBD request/reply history reconstructed from telemetry (may overlap above)\n"
+                .toByteArray(StandardCharsets.UTF_8))
+            readableDatabase.rawQuery(
+                "SELECT ts,command,reply,quality FROM samples ORDER BY ts", null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val line = iso(c.getLong(0)) + " " +
+                        communicationLine(c.getString(1), c.getString(2) ?: "", c.getString(3)) + "\n"
                     zip.write(line.toByteArray(StandardCharsets.UTF_8))
                 }
             }
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("README.txt"))
             val note = "DPF Monitor diagnostic export\n" +
+                "communication.txt includes live BLE logs and reconstructed original raw ECU replies.\n" +
                 "Retention: last 30 days, cut-off UTC " + iso(now - RETENTION_MS) + "\n" +
                 "Sensitive: exported data may include VIN, vehicle telemetry and exact times.\n" +
                 "CSV fields are UTF-8, RFC4180-style quoting. All times UTC.\n"
