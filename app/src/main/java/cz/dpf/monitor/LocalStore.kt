@@ -117,6 +117,7 @@ class LocalStore(context: Context) {
             .put("elapsed", view.elapsedSeconds).put("remaining", view.remainingSeconds)
             .put("next", view.nextStartSeconds).put("partial", view.partial)
             .put("lastSample", view.lastSampleAt)
+            .put("lastFlagAt", view.lastFlagAt)
             .put("updated", System.currentTimeMillis())
         // Synchronous: preserve the regeneration phase if Android kills the process.
         p.edit().putString("engine", state.toString()).putString("view", v.toString()).commit()
