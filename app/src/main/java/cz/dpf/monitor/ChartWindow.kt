@@ -1,7 +1,5 @@
 package cz.dpf.monitor
 
-import java.util.TimeZone
-
 /**
  * The selected range is a fixed calendar-independent rolling UTC interval.
  * Every chart uses exactly the same bounds; labels use the device timezone.
@@ -17,8 +15,8 @@ data class ChartWindow(val fromMs: Long, val untilMs: Long, val days: Int) {
 
 object ChartDownsampler {
     /**
-     * Return at most four points per time bucket, preserving FIRST, MIN, MAX
-     * and LAST in timestamp order. In contrast with SQL AVG, a short regen
+     * Retain FIRST, MIN, MAX, LAST, plus endpoints of measurement gaps
+     * in each bucket, in timestamp order. In contrast with SQL AVG, a short regen
      * event or a counter reset cannot disappear between longer readings.
      * Raw samples must be sorted ascending by timestamp.
      */
@@ -33,8 +31,17 @@ object ChartDownsampler {
         val batch = mutableListOf<ChartPoint>()
         fun emit() {
             if (batch.isEmpty()) return
-            val selected = listOf(batch.first(), batch.minBy { it.value },
-                batch.maxBy { it.value }, batch.last())
+            // Retain both ends of any offline interval even when first/min/
+            // max/last would otherwise discard that exact gap boundary.
+            val gapEndpoints = mutableListOf<ChartPoint>()
+            for (i in 1 until batch.size) {
+                if (isUnobservedGap(batch[i - 1].timeMs, batch[i].timeMs)) {
+                    gapEndpoints += batch[i - 1]
+                    gapEndpoints += batch[i]
+                }
+            }
+            val selected = (listOf(batch.first(), batch.minBy { it.value },
+                batch.maxBy { it.value }, batch.last()) + gapEndpoints)
                 .distinctBy { it.timeMs }
                 .sortedBy { it.timeMs }
             out.addAll(selected)
@@ -50,6 +57,20 @@ object ChartDownsampler {
         return out
     }
 
-    /** Do not connect separate trips (or a dead adapter) by a straight line. */
+    /**
+     * A non-measured span is visualized as last-observed-value hold, never
+     * as a measured linearly interpolated value. It is an assumption, not ECU
+     * evidence of a stable sensor value.
+     */
     fun gapThresholdMs(): Long = 5 * 60_000L
+
+    fun isUnobservedGap(beforeMs: Long, afterMs: Long): Boolean =
+        afterMs - beforeMs > gapThresholdMs()
+
+    /** Link model shared by drawing and JVM tests. */
+    enum class LinkKind { MEASURED, LAST_KNOWN_VALUE }
+
+    fun linkKind(before: ChartPoint, after: ChartPoint): LinkKind =
+        if (isUnobservedGap(before.timeMs, after.timeMs))
+            LinkKind.LAST_KNOWN_VALUE else LinkKind.MEASURED
 }
