@@ -1,37 +1,24 @@
-# DPF Monitor 1.0.5 – přehledné grafy a oprava historického stavu
+# DPF Monitor 1.0.6 – tlumené spojnice a pouze nezbytné aktualizace notifikací
 
-## Analýza exportu 1.0.4 z 2. prosince 2026
+## Grafy
 
-- Export obsahoval **2 837 telemetrických záznamů** od 09:30:18 do 10:52:47 UTC a pouze **2 události ECU**. Starší regenerace ani historické INTERRUPT / CORRECTED_COMPLETE v lokálních záznamech nebyly. Příčinu absence starších dat nelze z exportu samotného určit.
-- V dostupném intervalu bylo **1 559 platných neaktivních 018B** (a 78 chybných/neúplně dekódovaných); nebyla zachycena aktivní regenerace.
-- DID 22207D zůstával na nule; to je správné, protože v dostupném časovém intervalu neproběhla aktivní regenerace.
-- 22208D rostl z **17,8 na 32,9 km**, 222089 z **2 205 na 4 578 s** a 22208B z **6,83 na 8,26 g**. Teploty se měnily. DID 22208C byl kolem -9,99 g a jeho převod/interpretace zatím není ověřená.
-- Soubor **communication.txt nyní funguje** a měl přibližně 694 kB; změny v 1.0.4 tento problém vyřešily.
+- Mezi dvěma platnými měřeními vzdálenými více než 5 minut se vykreslí vodorovný úsek od poslední známé hodnoty až k času dalšího vzorku.
+- Spojnice má stejný barevný odstín série, ale sníženou neprůhlednost a přerušovanou čáru. Případná změna hodnoty na začátku následujícího měření se vykreslí svislým tlumeným úsekem, protože okamžik skutečné změny během mezery není znám.
+- Jedná se o předpoklad zachování poslední známé hodnoty, nikoli o důkaz, že se ECU senzor během výpadku neměnil. Tato informace je uvedena přímo v aplikaci.
+- Mezi běžnými měřeními do 5 minut zůstávají plné jasné čáry. Zachovává se osa 24 hodin, 7 a 30 dnů a skokové grafy pro stav 018B.
+- Downsampling pro delší období uchovává vedle prvních/minimálních/maximálních/posledních bodů také oba přesné body ohraničující každou větší mezeru. Zabraňuje tak ztrátě spojujících čar při převzorkování.
 
-## Opravy grafů
+## Průběžná notifikace
 
-- Výběr **24 hodin / 7 dní / 30 dní** nyní skutečně určuje pevný začátek i konec horizontální osy. Graf se neroztáhne přes celé období jen proto, že v databázi existuje 80 minut měření.
-- Všechny grafy sdílejí shodné časové meze. Osa X zobrazuje správné datum/čas v lokálním časovém pásmu telefonu a nemění jen křivky při zachování popisek 24 hodin.
-- Data se už **neprůměrují přes několikahodinové SQL koše**, protože tak mohly zaniknout krátké aktivní regenerace a resety čítačů. Redukce na přiměřený počet bodů uchovává první a poslední hodnotu i minima/maxima každého časového úseku.
-- Mezi samostatnými jízdami a výpadky spojení (více než 5 minut) se již nekreslí spojnice.
-- Nový graf **Aktivní regenerace (0/1)** přímo z ECU indikace 018B; samostatný graf **Čas od poslední regenerace (222089)**.
-- Vypočtené saze 22208B a sporný druhý údaj 22208C jsou v **oddělených grafech**, aby záporná hodnota -10 g uměle nezploštila kladné hodnoty.
-- Nad grafy se uvádí skutečný dostupný interval měření a počet záznamů. Absence starších dat se nezakrývá falešnou křivkou.
+- Trvalou notifikaci foreground služby Android vyžaduje při prvním spuštění. Opakované volání onStartCommand již nepřepisuje zobrazený text počátečním „Připojuji…“.
+- Služba nadále zpracovává telemetrii a ukládá data, ale NotificationManager.notify se volá pouze pokud se viditelný text změnil. Stejný stav a stejný text na každém 4sekundovém cyklu nevyvolá žádnou aktualizaci.
+- Změna fáze, dostupnosti ECU, zobrazené hodnoty km nebo další minuty při regeneraci změní výsledný text, a proto se notifikace aktualizuje. Nejde o striktní zákaz dynamických údajů, ale o zákaz redundantních volání pro stejný text.
+- setOnlyAlertOnce(true) omezuje opakované rušivé systémové upozornění.
+- Samostatná upozornění na události regenerace včetně hlasitého START zůstávají nezávislá. Nejsou potlačena, pokud stejný typ události nastal znovu při jiné jízdě.
+- Po skutečném restartu služby je nutné znovu vytvořit její foreground notifikaci; tuto povinnost Androidu obejít nelze.
 
-## Historické upozornění a průběh DPF
+## Testy a instalace
 
-- Aktuální stav DPF na hlavním dashboardu je oddělen od historického výsledku: jestliže ECU **nyní** vrací 018B INACTIVE, hlavní stav říká „Regenerace neprobíhá“, nikoli „Možné přerušení“ jako by k němu docházelo právě teď.
-- Historický neověřený/pravděpodobně přerušený cyklus se uvádí zvlášť jako historická informace. **Bez starých vzorků v DB nelze zpětně prohlásit dokončení.**
-- Auditní korekce CORRECTED_COMPLETE se při dalším spuštění znovu načte a trvale promítne, i když původní korekce vznikla už ve 1.0.4.
-- Retrospektivní přehodnocení se spouští i z Activity **bez napájeného BLE adaptéru**; v SQLite musí být obě potvrzená vysoká→nízká počítadla a aktivní 018B (nebo již dříve potvrzená korekce).
-- Na detailní obrazovce jsou **historie regenerací a diagnostika BLE/ECU oddělené**. Série chyb spojení tak nevytlačí události dokončení a spuštění z viditelného seznamu.
-
-## Testy
-
-- Čisté JUnit testy kontrolují pevné meze všech rozsahů, uchování krátkého průběhu regenerace a nuly resetovaných čítačů.
-- Android instrumentační testy ověřují SQLite query pro 1/7/30denní rozsah, hodnoty stavu 018B 0/1, zachování historické korekce, oddělené seznamy událostí a dosavadní CSV/ZIP export.
-- Android 15 emulátor kontroluje start aplikace, obrazovky a lokální databázi. Zkouška s fyzickým ELM327 a dalším cyklem regenerace je stále nezbytná.
-
-## Aktualizace a omezení
-
-Instalovat přímo přes 1.0.4, **bez odinstalace a bez vymazání dat**. BLE reconnect, VIN vazba, 30denní retence a oznámení začátku regenerace zůstávají beze změny. Tato verze neumí sama obnovit stará měření, která nejsou ani v databázi, ani v přiloženém ZIPu. Předchozí exporty je vhodné bezpečně uschovat; obsahují VIN a časy jízd.
+- JUnit testy kontrolují klasifikaci mezer, uchování jejich krajních bodů, žádnou aktualizaci při identickém textu a aktualizaci při reálné změně obsahu.
+- Android CI kontroluje sestavení APK, unit testy, start Androidu 15, přepnutí do grafů, restart a SQLite export.
+- Instalovat přes 1.0.5, bez odinstalace, opětovného párování BLE a změn PID algoritmu. Barevnost na fyzickém displeji a oznámení při skutečné regeneraci je nutné otestovat na telefonu.
