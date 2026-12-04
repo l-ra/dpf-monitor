@@ -57,3 +57,10 @@ Přibyl graf **Aktivní regenerace 018B (0/1)**, graf **Čas od poslední regene
 Aktuální ECU stav **regenerace neprobíhá** se neplete s historickým neověřeným přerušením. Oprava již potvrzených událostí se může znovu načíst i bez aktivního BLE. Výsledky regenerací jsou v historii oddělené od provozních chyb BLE, takže se neztratí při častých výpadcích adaptéru. **Chybějící historická data nelze automaticky zrekonstruovat** – ke korekci je nutný prokazatelný reset ECU nebo již uložená oprava.
 
 Další podrobnosti: [Release notes v1.0.5](docs/release-notes.md).
+
+
+## v1.0.6 – tlumené spojnice a tichý status
+
+Když mezi dvěma skutečnými vzorky v grafu uplyne více než 5 minut, mezera se nově vizuálně propojí **tlumenou přerušovanou čarou** v barvě dané série: vodorovně na poslední známé hodnotě a u dalšího vzorku na novou hodnotu. Nejde o skutečné naměřené údaje ani důkaz, že se při odstávce nic nezměnilo. Downsampling uchovává hranice těchto mezer i pro rozsahy 7/30 dní.
+
+Průběžná notifikace foreground služby se vytvoří pouze jednou při jejím spuštění; při dalším monitorování proběhne Android notify pouze tehdy, když se změní zobrazovaný text. Beze změny se zůstává u stávající notifikace a zpracování BLE/ECU pokračuje. Nová regenerace a její hlasité oznámení zůstávají nezávislou událostí. [Release notes](docs/release-notes.md).
