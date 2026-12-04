@@ -51,6 +51,9 @@ class MonitorService : Service() {
     private lateinit var notifier: NotificationManager
     private var player: MediaPlayer? = null
     private var lastPublished = 0L
+    private val statusLock = Any()
+    private val notificationGate = StatusNotificationGate()
+    private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -80,10 +83,21 @@ class MonitorService : Service() {
         if (intent?.action == ACTION_AUTO && !store.autoEnabled) {
             stopSelf(); return START_NOT_STICKY
         }
-        val note = statusNotification("Připojuji se k adaptéru OBDII")
-        if (Build.VERSION.SDK_INT >= 29)
-            startForeground(SERVICE_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        else startForeground(SERVICE_ID, note)
+        // Android requires the initial foreground notification for each new
+        // service instance. Calling startForeground for every redundant start
+        // request caused visible text to revert to "Připojuji..." needlessly.
+        synchronized(statusLock) {
+            if (!foregroundStarted) {
+                val connecting = "Připojuji se k adaptéru OBDII"
+                val note = statusNotification(connecting)
+                if (Build.VERSION.SDK_INT >= 29)
+                    startForeground(SERVICE_ID, note,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                else startForeground(SERVICE_ID, note)
+                foregroundStarted = true
+                notificationGate.recordPosted(connecting)
+            }
+        }
         store.appendDiagnostic("SERVICE intent=" + (intent?.action ?: "STICKY_RESTART") +
             " running=" + running.get())
         if (running.compareAndSet(false, true)) {
@@ -109,7 +123,8 @@ class MonitorService : Service() {
             .setSmallIcon(R.drawable.ic_dpf_notification)
             .setContentTitle(title).setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
-            .setContentIntent(click).setAutoCancel(channel != STATUS)
+            .setContentIntent(click).setOnlyAlertOnce(channel == STATUS)
+            .setAutoCancel(channel != STATUS)
             .setOngoing(channel == STATUS).build()
     }
     private fun statusNotification(body: String): Notification =
@@ -171,7 +186,15 @@ class MonitorService : Service() {
                     (v.distanceKm?.toInt()?.toString() ?: "?") + " km"
                 }
             }
-            notifier.notify(SERVICE_ID, statusNotification(text))
+            // Do not call NotificationManager.notify if the user-visible text
+            // has not changed. Sensor sampling, data saving and foreground
+            // service lifetime are *not* dependent on notification updates.
+            synchronized(statusLock) {
+                if (foregroundStarted && notificationGate.needsUpdate(text)) {
+                    notifier.notify(SERVICE_ID, statusNotification(text))
+                    notificationGate.recordPosted(text)
+                }
+            }
             lastPublished = now
         }
     }
