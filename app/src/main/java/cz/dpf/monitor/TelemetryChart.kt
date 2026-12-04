@@ -3,6 +3,7 @@ package cz.dpf.monitor
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
@@ -36,6 +37,16 @@ class TelemetryChart(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
+    }
+    /**
+     * Same hue as the measured series, but lighter opacity and dashed.
+     * This denotes "last known value assumed" while the ECU was unobserved.
+     */
+    private val assumed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 1.7f * density
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(7f * density, 4f * density), 0f)
     }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private var lines: List<GraphSeries> = emptyList()
@@ -145,24 +156,38 @@ class TelemetryChart(context: Context) : View(context) {
                 it.value.isFinite() && it.timeMs in minT..maxT
             }.sortedBy { it.timeMs }
             if (points.isEmpty()) continue
-            val path = Path()
+
+            val observedPath = Path()
+            val inferredPath = Path()
             var previous: ChartPoint? = null
             for (p in points) {
                 val prev = previous
-                if (prev == null ||
-                    p.timeMs - prev.timeMs > ChartDownsampler.gapThresholdMs()) {
-                    path.moveTo(xx(p.timeMs), yy(p.value))
+                if (prev == null) {
+                    observedPath.moveTo(xx(p.timeMs), yy(p.value))
+                } else if (ChartDownsampler.linkKind(prev, p) ==
+                    ChartDownsampler.LinkKind.LAST_KNOWN_VALUE) {
+                    // Carry last measured value horizontally across the
+                    // unknown interval; the vertical edge at the next sample
+                    // only indicates where a different value was observed.
+                    // Both are dashed/translucent to avoid implying evidence.
+                    inferredPath.moveTo(xx(prev.timeMs), yy(prev.value))
+                    inferredPath.lineTo(xx(p.timeMs), yy(prev.value))
+                    inferredPath.lineTo(xx(p.timeMs), yy(p.value))
+                    observedPath.moveTo(xx(p.timeMs), yy(p.value))
                 } else if (series.step) {
-                    path.lineTo(xx(p.timeMs), yy(prev.value))
-                    path.lineTo(xx(p.timeMs), yy(p.value))
+                    observedPath.lineTo(xx(p.timeMs), yy(prev.value))
+                    observedPath.lineTo(xx(p.timeMs), yy(p.value))
                 } else {
-                    path.lineTo(xx(p.timeMs), yy(p.value))
+                    observedPath.lineTo(xx(p.timeMs), yy(p.value))
                 }
                 previous = p
             }
+            assumed.color = series.color
+            assumed.alpha = 125
+            canvas.drawPath(inferredPath, assumed)
             line.color = series.color
-            canvas.drawPath(path, line)
-            // A single sample or a short isolated interval still gets a mark.
+            canvas.drawPath(observedPath, line)
+            // Single measured point or end of observed series is always solid.
             val last = points.last()
             dot.color = series.color
             canvas.drawCircle(xx(last.timeMs), yy(last.value), 3f * density, dot)
