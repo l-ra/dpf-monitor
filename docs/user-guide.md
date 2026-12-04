@@ -91,3 +91,10 @@ Přepnutí 24 h, 7 dnů a 30 dnů nastaví skutečně různý vodorovný časov�
 Graf **Aktivní regenerace (0/1)** zobrazuje ECU indikaci 018B, čítače 22208D a 222089 jsou oddělené. Graf 22207D může být po celou dobu nulový, pokud během dostupných měření regenerace nebyla aktivní. Křivka 22208C může být téměř konstantní kolem -10 g; tento údaj zatím není ověřen a byl oddělen od platného trendu vypočtených sazí 22208B.
 
 Poslední výsledek regenerace a současný stav jsou oddělené informace. Pokud ECU nyní hlásí neaktivní regeneraci, dashboard tuto skutečnost sdělí i v případě, že se v předchozí verzi uložil neověřený historický závěr. Historické opravy jsou automatické, ale vždy musí existovat fyzické důkazy v databázi, případně předchozí potvrzená opravná událost. **Chybějící starší data se nevymýšlejí**. Výsledky regenerací a chybové události BLE/ECU mají na stránce Grafy vlastní přehledy.
+
+
+## v1.0.6: výpadky měření a notifikace
+
+Grafy nově propojují dobu mezi dvěma odečty vzdálenými přes 5 minut **přerušovaným úsekem stejné, ale tlumenější barvy**. Vodorovná část znamená *předpoklad poslední známé hodnoty*, svislá část u následujícího vzorku přechod k nové naměřené hodnotě. **Nelze z ní usoudit, že se fyzická hodnota DPF během celé mezery skutečně neměnila.** Spolehlivě naměřené části zůstávají plnou čarou. Přepínání 24 h, 7 a 30 dní ani hranice časové osy se nemění.
+
+Statusová notifikace již neobnovuje každé čtyři sekundy nezměněný text. V průběhu připojení nebo jízdy se aktualizuje jen při změně toho, co by skutečně zobrazila (například fáze, dostupnost ECU, zobrazená minuta nebo km). Oznámení nově spuštěné regenerace se zvukem zůstává funkční. Android vyžaduje novou základní notifikaci při každém novém startu foreground služby.
