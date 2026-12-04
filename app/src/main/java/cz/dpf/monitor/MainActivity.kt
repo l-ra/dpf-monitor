@@ -339,7 +339,9 @@ class MainActivity : Activity() {
         content.addView(label("Nulová nebo málo proměnlivá křivka může být správná, " +
             "pokud v dostupných záznamech regenerace neprobíhala. Údaj 22208C ukazuje " +
             "záporné hodnoty a jeho převod zatím nelze považovat za ověřený. " +
-            "Grafy nepřekrývají výpadky spojení.", 12f, muted)
+            "Plná čára = měření; tlumená přerušovaná čára = " +
+            "poslední známá hodnota před výpadkem, nikoli důkaz, že se " +
+            "hodnota během výpadku nezměnila.", 12f, muted)
             .apply { setPadding(dp(6), dp(3), dp(6), dp(14)) })
         val recent = card(content)
         recent.addView(label("Historie regenerací", 18f, white, true))
