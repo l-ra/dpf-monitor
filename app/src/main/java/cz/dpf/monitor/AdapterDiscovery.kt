@@ -81,6 +81,9 @@ class AdapterDiscovery(private val context: Context, private val log: (String) -
         val choice = BleRecoveryPolicy.chooseAddress(oldAddress, found.map { it.address })
         if (choice != null) {
             val match = found.first { it.address.equals(choice, true) }
+            log("SCAN candidate address=" + match.address + " rssi=" + match.rssi +
+                " addressChanged=" + match.addressChanged +
+                " bondState=" + runCatching { adapter.getRemoteDevice(match.address).bondState }.getOrNull())
             if (match.addressChanged) log("SCAN unique new BLE candidate; VIN verification required")
             return match
         }

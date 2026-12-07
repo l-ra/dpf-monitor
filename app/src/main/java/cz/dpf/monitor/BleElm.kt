@@ -23,7 +23,9 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
         private val TX = uuid("fff2")
         private val CCC = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
+    private val sessionLock = Any()
+    private fun current(g: BluetoothGatt): Boolean = synchronized(sessionLock) { gatt === g }
     private var tx: BluetoothGattCharacteristic? = null
     private val receive = LinkedBlockingQueue<ByteArray>()
     @Volatile private var connected = false
@@ -34,7 +36,7 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
         private set
     private val cb = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (gatt != null && gatt !== g) return // ignore obsolete GATT callbacks
+            if (!current(g)) return // ignore obsolete callbacks, including after close
             logger("GATT state callback status=" + status + " newState=" + newState)
             if (status != BluetoothGatt.GATT_SUCCESS) failure = "GATT status=" + status
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
@@ -46,6 +48,8 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
             }
         }
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (!current(g)) return
+            logger("GATT services discovered status=" + status)
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 failure = "discover services: " + status; ready.countDown(); return
             }
@@ -73,6 +77,8 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
             if (!result) { failure = "CCC write failed"; ready.countDown() }
         }
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            if (!current(g)) return
+            logger("GATT descriptor write status=" + status)
             if (status != BluetoothGatt.GATT_SUCCESS) failure = "CCC write: " + status
             ready.countDown()
         }
@@ -80,10 +86,10 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION")
             val b = c.value
-            if (c.uuid == RX && b != null) receive.offer(b.clone())
+            if (current(g) && c.uuid == RX && b != null) receive.offer(b.clone())
         }
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
-            if (c.uuid == RX) receive.offer(value.clone())
+            if (current(g) && c.uuid == RX) receive.offer(value.clone())
         }
     }
     fun connect(address: String) {
@@ -98,7 +104,9 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
             "Invalid Bluetooth MAC address: " + address
         }
         val device = adapter.getRemoteDevice(normalizedAddress)
-        gatt = device.connectGatt(context, false, cb, BluetoothDevice.TRANSPORT_LE)
+        synchronized(sessionLock) {
+            gatt = device.connectGatt(context, false, cb, BluetoothDevice.TRANSPORT_LE)
+        }
         if (!ready.await(15, TimeUnit.SECONDS) || !connected || failure != null || tx == null)
             throw IllegalStateException("BLE connection failed: " + (failure ?: "timeout"))
         connectedName = runCatching { device.name }.getOrNull()
@@ -137,14 +145,14 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
         close()
         throw IllegalStateException("ELM prompt timeout for " + text)
     }
-    fun initialize() {
+    fun initialize(requireEcu: Boolean = true) {
         for (c in listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP6", "ATCAF1",
             "ATCFC1", "ATM0", "ATAT1", "ATAL", "ATST64", "ATSH7DF")) {
             val answer = command(c)
             if (c != "ATZ" && !answer.contains("OK")) error("ELM rejected " + c + ": " + answer)
         }
         currentHeader = "7DF"
-        require(ObdProtocol.parse("0100", command("0100")).valid) { "Engine ECU not reachable" }
+        if (requireEcu) require(ObdProtocol.parse("0100", command("0100")).valid) { "Engine ECU not reachable" }
     }
     fun read(cmd: String, header: String = "7E0"): String {
         if (currentHeader != header) {
@@ -186,9 +194,10 @@ class BleElm(private val context: Context, private val logger: (String) -> Unit)
     }
     override fun close() {
         connected = false
-        runCatching { gatt?.disconnect() }
-        runCatching { gatt?.close() }
-        gatt = null
+        val old = synchronized(sessionLock) { gatt.also { gatt = null } }
+        runCatching { old?.disconnect() }
+        runCatching { old?.close() }
+        ready.countDown()
         tx = null
         currentHeader = ""
         connectedName = null

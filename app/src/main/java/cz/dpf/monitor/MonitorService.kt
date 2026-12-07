@@ -13,9 +13,13 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import android.companion.CompanionDeviceManager
 import android.os.SystemClock
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground BLE service, launched manually or from CompanionDeviceService.
@@ -45,7 +49,45 @@ class MonitorService : Service() {
     private val running = AtomicBoolean(false)
     private val requestReconnect = AtomicBoolean(false)
     private val retryLock = Object()
-    private var worker: Thread? = null
+    @Volatile private var worker: Thread? = null
+    private val wakeGeneration = AtomicLong(0)
+    @Volatile private var bleSession = false
+    private var lastAutoWake = -10_000L
+    @Volatile private var workerDeadline = Long.MAX_VALUE
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (running.get() && SystemClock.elapsedRealtime() > workerDeadline) {
+                store.appendDiagnostic("WATCHDOG worker exceeded progress deadline; requesting cooperative reconnect")
+                workerDeadline = SystemClock.elapsedRealtime() + 180_000L
+                requestReconnect.set(true)
+                worker?.interrupt()
+                synchronized(retryLock) { retryLock.notifyAll() }
+            }
+            watchdogHandler.postDelayed(this, 30_000L)
+        }
+    }
+
+    private fun progress(expectedWait: Long = 0L) {
+        workerDeadline = SystemClock.elapsedRealtime() + expectedWait + 180_000L
+    }
+
+    private fun restoreBleWake(reason: String) {
+        store.appendDiagnostic("BLE RECOVERY refreshing background scan and CDM observation: " + reason)
+        runCatching { PersistentAdapterScan.register(this) }
+            .onFailure { store.appendDiagnostic("BLE RECOVERY scan: " + it.message) }
+        runCatching {
+            val cdm = getSystemService(CompanionDeviceManager::class.java)
+            val addresses = cdm.associations
+            val address = addresses.firstOrNull { it.equals(store.adapterAddress, true) }
+                ?: addresses.singleOrNull()
+            if (address != null) {
+                runCatching { cdm.stopObservingDevicePresence(address) }
+                cdm.startObservingDevicePresence(address)
+                store.appendDiagnostic("BLE RECOVERY CDM observation refreshed: " + address)
+            } else store.appendDiagnostic("BLE RECOVERY no unambiguous CDM association; user action may be needed")
+        }.onFailure { store.appendDiagnostic("BLE RECOVERY CDM: " + it.message) }
+    }
     private var elm: BleElm? = null
     private lateinit var store: LocalStore
     private lateinit var notifier: NotificationManager
@@ -58,6 +100,7 @@ class MonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = LocalStore(this)
+        watchdogHandler.postDelayed(watchdog, 30_000L)
         notifier = getSystemService(NotificationManager::class.java)
         val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
@@ -102,16 +145,24 @@ class MonitorService : Service() {
             " running=" + running.get())
         if (running.compareAndSet(false, true)) {
             worker = Thread({ monitorLoop() }, "dpf-ble-monitor").also { it.start() }
-        } else if (intent?.action == ACTION_AUTO) {
-            // Wake existing scan/backoff as soon as CDM or pending scan detects
-            // the adapter. Do not interrupt a healthy BLE session.
-            synchronized(retryLock) { retryLock.notifyAll() }
+        } else if (intent?.action == ACTION_AUTO || intent?.action == ACTION_START) {
+            // Persist a wake across the scan -> wait race, without disrupting GATT.
+            val now = SystemClock.elapsedRealtime()
+            if (!bleSession && (intent?.action == ACTION_START || now - lastAutoWake >= 10_000L)) {
+                lastAutoWake = now
+                synchronized(retryLock) {
+                    wakeGeneration.incrementAndGet()
+                    retryLock.notifyAll()
+                }
+            }
         } else if (intent?.action == ACTION_RECONNECT) {
-            // Previously this menu action was a no-op when the worker was active.
+            // GATT teardown is owned by the worker, never raced by the UI thread.
             requestReconnect.set(true)
             store.appendDiagnostic("MANUAL RECONNECT requested: restarting GATT session")
-            elm?.close()
-            synchronized(retryLock) { retryLock.notifyAll() }
+            synchronized(retryLock) {
+                wakeGeneration.incrementAndGet()
+                retryLock.notifyAll()
+            }
         }
         return START_STICKY
     }
@@ -200,12 +251,14 @@ class MonitorService : Service() {
     }
 
 
-    private fun waitForRetry(ms: Long) {
+    private fun waitForRetry(ms: Long, generation: Long) {
+        progress(ms)
         synchronized(retryLock) {
-            if (running.get() && !requestReconnect.getAndSet(false)) {
+            if (running.get() && !requestReconnect.get() && wakeGeneration.get() == generation) {
                 retryLock.wait(ms)
             }
         }
+        progress()
     }
 
     private fun monitorLoop() {
@@ -213,7 +266,9 @@ class MonitorService : Service() {
         val telemetry = TelemetryDatabase.get(this)
         telemetry.purgeExpired()
         store.restore(engine, System.currentTimeMillis())
-        var backoff = 5_000L
+        var unavailableSince = SystemClock.elapsedRealtime()
+        var lastRecovery = unavailableSince
+        var linkFailures = 0
         var diagnosticFailures = 0
         var scanAttempts = 0
         try {
@@ -221,6 +276,11 @@ class MonitorService : Service() {
                 store.appendDiagnostic("BACKGROUND_SCAN registration: " + it.message)
             }
             while (running.get()) {
+                progress()
+                val manual = requestReconnect.getAndSet(false)
+                val generation = wakeGeneration.get()
+                val elapsed = SystemClock.elapsedRealtime() - unavailableSince
+                val backoff = BleRetrySchedule.delayMs(elapsed)
                 val mac = store.adapterAddress
                 if (mac == null) {
                     store.updateLink("Adaptér není přiřazen")
@@ -242,8 +302,15 @@ class MonitorService : Service() {
                 if (btAdapter == null || !btAdapter.isEnabled) {
                     store.updateLink("Bluetooth vypnuto")
                     publish(engine, true)
-                    waitForRetry(15_000L)
+                    try { waitForRetry(15_000L, generation) }
+                    catch (_: InterruptedException) { if (!running.get()) break }
                     continue
+                }
+
+                if (manual || (linkFailures >= 3 &&
+                        SystemClock.elapsedRealtime() - lastRecovery >= 300_000L)) {
+                    restoreBleWake(if (manual) "manual reconnect" else "repeated link failures")
+                    lastRecovery = SystemClock.elapsedRealtime()
                 }
 
                 var candidate: AdapterDiscovery.Candidate? = null
@@ -254,6 +321,7 @@ class MonitorService : Service() {
                     )
                 } catch (e: InterruptedException) {
                     if (!running.get()) break
+                    Thread.interrupted()
                     continue
                 } catch (e: Exception) {
                     store.appendDiagnostic("BLE SCAN exception: " + e.message)
@@ -261,13 +329,15 @@ class MonitorService : Service() {
 
                 // Only occasionally try a direct connection when no advertisement
                 // is visible; this prevents hundreds of doomed GATT 147 retries.
+                if (requestReconnect.get()) continue
                 scanAttempts++
-                val target = candidate?.address ?: if (scanAttempts % 3 == 0) mac else null
+                val target = candidate?.address ?: if (manual || scanAttempts % 3 == 0) mac else null
                 if (target == null) {
                     store.updateLink("Adaptér není v dosahu / neodpovídá")
                     publish(engine, true)
-                    try { waitForRetry(backoff) } catch (_: InterruptedException) { if (!running.get()) break }
-                    backoff = minOf(backoff * 2, 30_000L)
+                    linkFailures++
+                    store.appendDiagnostic("BLE RETRY no advertisement; delayMs=" + backoff + " absentMs=" + elapsed)
+                    try { waitForRetry(backoff, generation) } catch (_: InterruptedException) { if (!running.get()) break }
                     continue
                 }
 
@@ -277,11 +347,35 @@ class MonitorService : Service() {
                         store.appendDiagnostic(System.currentTimeMillis().toString() + " " + it)
                     }
                     elm = client
-                    store.appendDiagnostic("CONNECT attempt: " +
-                        if (target.equals(mac, true)) "stored BLE address" else "scanned candidate (unverified)")
+                    store.appendDiagnostic("CONNECT attempt: " + target +
+                        " stored=" + target.equals(mac, true) + " rssi=" + candidate?.rssi +
+                        " bondState=" + runCatching { btAdapter.getRemoteDevice(target).bondState }.getOrNull())
+                    progress()
                     client.connect(target)
+                    bleSession = true
+                    linkFailures = 0
+                    store.updateLink("BLE připojeno, inicializuji ELM")
+                    client.initialize(requireEcu = false)
+                    // A powered BLE adapter may be reachable for days with the ECU asleep.
+                    // Keep the GATT session and probe the ECU sparingly rather than reconnecting.
+                    var ecuReady = false
+                    while (running.get() && !requestReconnect.get()) {
+                        progress()
+                        if (ObdProtocol.parse("0100", client.command("0100")).valid) {
+                            ecuReady = true
+                            break
+                        }
+                        store.updateLink("BLE připojeno · ECU spí")
+                        store.appendDiagnostic("ECU asleep before VIN; retaining GATT; probe in 30s")
+                        publish(engine, true)
+                        progress(30_000L)
+                        synchronized(retryLock) {
+                            if (running.get() && !requestReconnect.get()) retryLock.wait(30_000L)
+                        }
+                    }
+                    if (!ecuReady || !running.get() || requestReconnect.get()) continue
+                    progress()
                     store.updateLink("BLE připojeno, ověřuji ECU")
-                    client.initialize()
                     val vin = client.verifyVin()
                     if (vin == null) {
                         store.event("VIN_RETRY", "Úplné VIN nyní nelze přečíst; zkusím znovu automaticky.")
@@ -315,12 +409,14 @@ class MonitorService : Service() {
                     store.setupComplete = true
                     store.updateLink("Monitoruji DPF")
                     diagnosticFailures = 0
-                    backoff = 5_000L
+                    unavailableSince = SystemClock.elapsedRealtime()
                     scanAttempts = 0
                     val lastPoll = mutableMapOf<String, Long>()
                     val slow = listOf("22208D", "222089", "22207D", "220809", "22208B", "22208C")
                     val fast = listOf("010C", "22449A", "22449B")
                     while (running.get() && !requestReconnect.get()) {
+                        progress()
+                        unavailableSince = SystemClock.elapsedRealtime()
                         val started = SystemClock.elapsedRealtime()
                         val now = System.currentTimeMillis()
                         val due = (fast + slow).filter {
@@ -355,6 +451,7 @@ class MonitorService : Service() {
                         val delay = if (diagnosticFailures >= 15) 20_000L
                             else maxOf(100L, 1_500L - (SystemClock.elapsedRealtime() - started))
                         if (diagnosticFailures == 15) store.appendDiagnostic("ECU asleep; reducing polling")
+                        progress(delay)
                         synchronized(retryLock) {
                             if (running.get() && !requestReconnect.get()) retryLock.wait(delay)
                         }
@@ -367,21 +464,22 @@ class MonitorService : Service() {
                     store.updateLink("VIN se neshoduje")
                     // Continue scanning old address; new candidate must never be saved.
                 } catch (e: Exception) {
-                    store.appendDiagnostic("LINK ERROR: " + e.javaClass.simpleName + " " + e.message)
-                    store.updateLink("Ztráta BLE / ECU · obnovuji")
+                    linkFailures++
+                    store.appendDiagnostic("LINK ERROR: " + e.javaClass.simpleName + " " + e.message +
+                        " phase=" + if (bleSession) "ELM/ECU or established GATT" else "GATT connection")
+                    store.updateLink(if (bleSession) "Ztráta ELM / ECU / BLE · obnovuji" else "BLE spojení selhalo · obnovuji")
                     engine.onConnectionLost(System.currentTimeMillis())?.let(::inform)
                     publish(engine, true)
                 } finally {
                     elm?.close()
                     elm = null
+                    bleSession = false
                 }
                 if (!running.get()) break
-                if (requestReconnect.getAndSet(false)) {
-                    backoff = 5_000L
-                    continue
-                }
-                try { waitForRetry(backoff) } catch (_: InterruptedException) { if (!running.get()) break }
-                backoff = minOf(backoff * 2, 30_000L)
+                if (requestReconnect.get()) continue
+                val nextDelay = BleRetrySchedule.delayMs(SystemClock.elapsedRealtime() - unavailableSince)
+                store.appendDiagnostic("BLE RETRY delayMs=" + nextDelay + " linkFailures=" + linkFailures)
+                try { waitForRetry(nextDelay, generation) } catch (_: InterruptedException) { if (!running.get()) break }
             }
         } finally {
             engine.onConnectionLost(System.currentTimeMillis())?.let(::inform)
@@ -396,7 +494,8 @@ class MonitorService : Service() {
         running.set(false)
         worker?.interrupt()
         synchronized(retryLock) { retryLock.notifyAll() }
-        elm?.close()
+        watchdogHandler.removeCallbacks(watchdog)
+        // The interrupted worker closes its own GATT in finally.
         player?.release(); player = null
         super.onDestroy()
     }

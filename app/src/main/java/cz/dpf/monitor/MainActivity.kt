@@ -513,6 +513,7 @@ class MainActivity : Activity() {
         popup.menu.add(if (store.autoEnabled) "Automatické sledování: zapnuto"
             else "Automatické sledování: vypnuto")
         popup.menu.add("Znovu připojit")
+        popup.menu.add("Obnovit BLE asociaci (zachovat VIN)")
         popup.menu.add("Změnit BLE adaptér")
         popup.menu.add("Oprávnění aplikace")
         popup.menu.add("O aplikaci")
@@ -543,6 +544,7 @@ class MainActivity : Activity() {
                 }
                 item.title.toString().startsWith("Znovu") -> runCatching { MonitorService.reconnect(this) }
                     .onFailure { toast("Spojení: " + it.message) }
+                item.title.toString().startsWith("Obnovit") -> unpair(preserveVin = true)
                 item.title.toString().startsWith("Změnit") -> unpair()
                 item.title.toString().startsWith("Oprávnění") -> startActivity(
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -556,9 +558,10 @@ class MainActivity : Activity() {
         popup.show()
     }
 
-    private fun unpair() {
-        AlertDialog.Builder(this).setTitle("Vyměnit adaptér")
-            .setMessage("Zruší se vazba BLE a VIN, historie měření zůstane v telefonu.")
+    private fun unpair(preserveVin: Boolean = false) {
+        AlertDialog.Builder(this).setTitle(if (preserveVin) "Obnovit BLE asociaci" else "Vyměnit adaptér")
+            .setMessage(if (preserveVin) "Znovu vybereš adaptér. VIN a historie zůstanou zachovány; jiné vozidlo nebude přijato."
+                else "Zruší se vazba BLE a VIN, historie měření zůstane v telefonu.")
             .setNegativeButton("Zrušit", null)
             .setPositiveButton("Pokračovat") { _, _ ->
                 stopService(Intent(this, MonitorService::class.java))
@@ -566,13 +569,18 @@ class MainActivity : Activity() {
                 store.adapterAddress?.let { addr ->
                     runCatching {
                         val cdm = getSystemService(CompanionDeviceManager::class.java)
-                        cdm.stopObservingDevicePresence(addr)
-                        cdm.disassociate(addr)
+                        val associated = cdm.associations.firstOrNull { it.equals(addr, true) }
+                            ?: cdm.associations.singleOrNull()
+                        if (associated != null) {
+                            runCatching { cdm.stopObservingDevicePresence(associated) }
+                            cdm.disassociate(associated)
+                        }
                     }
                 }
                 store.adapterAddress = null
                 store.adapterName = null
-                store.vin = null
+                if (!preserveVin) store.vin = null
+                store.appendDiagnostic("USER BLE reassociation preserveVin=" + preserveVin)
                 store.setupComplete = false
                 render()
                 beginSetup()
@@ -701,7 +709,10 @@ class MainActivity : Activity() {
                 if (mac == null) { toast("BLE zařízení bez čitelné adresy"); return }
                 store.adapterAddress = mac
                 store.adapterName = runCatching { device?.name }.getOrNull() ?: "OBDII"
-                store.vin = null
+                // Initial setup and explicit vehicle replacement already have no VIN;
+                // association recovery retains the previous VIN for validation.
+                store.appendDiagnostic("USER BLE association selected address=" + mac +
+                    " preservedVin=" + (store.vin != null))
                 store.setupComplete = false
                 store.autoEnabled = true
                 runCatching {
