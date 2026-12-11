@@ -22,7 +22,7 @@ class AdapterPresenceService : CompanionDeviceService() {
             !address.equals(store.adapterAddress, ignoreCase = true)) return
         store.appendDiagnostic("PRESENCE CDM appeared; requesting BLE monitor")
         try {
-            MonitorService.start(this, automatic = true)
+            MonitorService.presence(this, address, android.os.SystemClock.elapsedRealtime(), "CDM")
         } catch (e: Exception) {
             store.event("BACKGROUND_START_FAILED", "Companion start: " + e.message)
         }

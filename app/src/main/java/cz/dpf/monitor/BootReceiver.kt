@@ -42,7 +42,11 @@ class BootReceiver : BroadcastReceiver() {
         } catch (e: Exception) {
             store.appendDiagnostic("BOOT association check failed: " + e.message)
         }
-        runCatching { PersistentAdapterScan.register(context) }.onFailure {
+        if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+            // Previous controller registration cannot survive Bluetooth off/on.
+            PersistentAdapterScan.failed()
+        }
+        runCatching { PersistentAdapterScan.register(context, force = true) }.onFailure {
             store.appendDiagnostic("BOOT background scan registration: " + it.message)
         }
         // connectedDevice FGS may start from BOOT_COMPLETED on Android 15 if its

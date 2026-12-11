@@ -6,7 +6,6 @@ object BleRetrySchedule {
         absentMs < 120_000L -> 5_000L
         absentMs < 600_000L -> 15_000L
         absentMs < 3_600_000L -> 60_000L
-        absentMs < 21_600_000L -> 300_000L
-        else -> 900_000L
+        else -> 120_000L
     }
 }

@@ -35,7 +35,11 @@ class LocalStore(context: Context) {
 
     var vin: String?
         get() = p.getString("vin", null)
-        set(value) { p.edit().putString("vin", value).apply() }
+        set(value) {
+            val editor = p.edit()
+            if (vin != value) editor.remove("last_dashboard").remove("last_dashboard_vin").remove("view")
+            editor.putString("vin", value).apply()
+        }
 
     var autoEnabled: Boolean
         get() = p.getBoolean("auto_enabled", true)
@@ -109,7 +113,21 @@ class LocalStore(context: Context) {
             .put("lastActiveObservedAt", engine.lastActiveObservedAt)
             .put("nextTripWarningPending", engine.nextTripWarningPending)
             .put("startSoot", engine.startSoot)
-        val v = JSONObject()
+        val v = dashboardJson(view)
+        val editor = p.edit().putString("engine", state.toString()).putString("view", v.toString())
+        val previous = lastKnownView()
+        val currentVin = vin
+        if (currentVin != null && setupComplete) {
+            val current = if (linkState == "Monitoruji DPF" && view.lastSampleAt > previous.optLong("lastSample"))
+                dashboardJson(engine.snapshot(view.lastSampleAt)) else previous
+            if (current.optLong("lastSample") > 0) editor
+                .putString("last_dashboard", current.toString()).putString("last_dashboard_vin", currentVin)
+        }
+        // Synchronous: preserve regeneration state and last measured dashboard.
+        editor.commit()
+    }
+
+    private fun dashboardJson(view: EngineView): JSONObject = JSONObject()
             .put("phase", view.phase.name).put("flag", view.flag.name)
             .put("trigger", view.triggerPercent).put("distance", view.distanceKm)
             .put("since", view.secondsSinceLast).put("soot", view.sootGrams)
@@ -119,8 +137,17 @@ class LocalStore(context: Context) {
             .put("lastSample", view.lastSampleAt)
             .put("lastFlagAt", view.lastFlagAt)
             .put("updated", System.currentTimeMillis())
-        // Synchronous: preserve the regeneration phase if Android kills the process.
-        p.edit().putString("engine", state.toString()).putString("view", v.toString()).commit()
+
+
+    fun lastKnownView(): JSONObject {
+        val currentVin = vin ?: return JSONObject()
+        val savedVin = p.getString("last_dashboard_vin", null)
+        if (savedVin == currentVin) return runCatching {
+            JSONObject(p.getString("last_dashboard", "{}") ?: "{}")
+        }.getOrElse { JSONObject() }
+        // Migrate an existing 1.0.7 dashboard if it still contains measured data.
+        if (savedVin == null && setupComplete) return view()
+        return JSONObject()
     }
 
     fun view(): JSONObject = runCatching { JSONObject(p.getString("view", "{}") ?: "{}") }

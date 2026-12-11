@@ -217,6 +217,11 @@ class MainActivity : Activity() {
         val hero = card(content, elevated)
         hero.addView(label("STAV DPF", 12f, muted, true))
         hero.addView(spacer(8))
+        values["staleBanner"] = label("", 15f, orange, true).also {
+            it.setPadding(dp(10), dp(10), dp(10), dp(10))
+            it.visibility = View.GONE
+            hero.addView(it)
+        }
         values["phase"] = label("Zjišťuji stav…", 28f, green, true).also { hero.addView(it) }
         hero.addView(spacer(5))
         values["health"] = label("Čekám na řídicí jednotku", 13f, muted).also { hero.addView(it) }
@@ -377,7 +382,11 @@ class MainActivity : Activity() {
         val sampleAt = state.optLong("lastSample")
         val age = if (sampleAt > 0) (System.currentTimeMillis() - sampleAt).coerceAtLeast(0) / 1000
             else Long.MAX_VALUE
-        val stale = age > 18
+        val stale = age > 18 || !store.autoEnabled || !store.setupComplete ||
+            store.linkState != "Monitoruji DPF" || sampleAt < store.linkUpdatedAt
+        val display = if (stale) store.lastKnownView() else state
+        val displayAt = display.optLong("lastSample")
+        val historical = stale && displayAt > 0
         subtitle.text = if (store.setupComplete) BuildConfig.VERSION_NAME + "  •  VOZIDLO OVĚŘENO"
             else BuildConfig.VERSION_NAME + "  •  ČEKÁ NA NASTAVENÍ"
         if (dashboard) {
@@ -387,6 +396,7 @@ class MainActivity : Activity() {
             val inactiveNow = !stale && flag == "INACTIVE" && lastFlagAt > 0L &&
                 System.currentTimeMillis() - lastFlagAt in 0L..30_000L
             val pair = when {
+                historical -> "Aktuální stav neznámý" to orange
                 stale && store.adapterAddress == null -> "Čekám na adaptér" to muted
                 stale -> "Čekám na ECU" to muted
                 phase == "ACTIVE" -> "Regenerace probíhá" to orange
@@ -400,6 +410,18 @@ class MainActivity : Activity() {
                 phase == "IDLE" -> "Regenerace neprobíhá" to green
                 else -> "Stav neznámý" to muted
             }
+            values["staleBanner"]?.apply {
+                visibility = if (stale) View.VISIBLE else View.GONE
+                background = shape(Color.rgb(85, 49, 16), 10)
+                text = if (historical) {
+                    val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.forLanguageTag("cs-CZ"))
+                    "⚠ POSLEDNÍ ZNÁMÉ HODNOTY – NEJDE O ŽIVÁ DATA\n" +
+                        "Poslední měření: " + fmt.format(Date(displayAt)) +
+                        " · před " + ((System.currentTimeMillis() - displayAt).coerceAtLeast(0L) / 1000L).let {
+                            when { it < 60 -> "$it s"; it < 3600 -> "${it / 60} min"; else -> "${it / 3600} h ${(it % 3600) / 60} min" }
+                        }
+                } else "⚠ ŽIVÁ DATA NEDOSTUPNÁ"
+            }
             values["phase"]?.apply { text = pair.first; setTextColor(pair.second) }
             values["outcome"]?.text = when (phase) {
                 "INTERRUPTED" -> "Historický cyklus: dříve označen jako možná přerušený. " +
@@ -411,22 +433,26 @@ class MainActivity : Activity() {
             }
             values["health"]?.text = if (stale) store.linkState else
                 "ECU online · poslední měření před " + age + " s"
-            values["criterion"]?.text = if (stale) "— %" else decimal(state, "trigger", 0, " %")
-            root.findViewWithTag<ProgressBar>("criterionBar")?.progress =
-                if (stale) 0 else state.optDouble("trigger", 0.0).coerceIn(0.0, 100.0).toInt()
-            values["next"]?.text = "Odhad do dalšího spuštění: " +
-                if (stale) "—" else duration(state, "next")
-            values["distance"]?.text = if (stale) "—" else decimal(state, "distance", 1, " km")
-            values["since"]?.text = if (stale) "—" else duration(state, "since")
-            values["elapsed"]?.text = if (stale) "—" else duration(state, "elapsed")
-            values["remaining"]?.text = if (stale) "—" else duration(state, "remaining")
-            values["soot"]?.text = if (stale) "—" else decimal(state, "soot", 1, " g")
-            values["temperature"]?.text = if (stale) "—" else
-                decimal(state, "tempA", 0, "") + " / " + decimal(state, "tempB", 0, " °C")
+            values["criterion"]?.text = decimal(display, "trigger", 0, " %")
+            root.findViewWithTag<ProgressBar>("criterionBar")?.apply {
+                progress = display.optDouble("trigger", 0.0).coerceIn(0.0, 100.0).toInt()
+                progressTintList = android.content.res.ColorStateList.valueOf(if (stale) orange else green)
+            }
+            values["next"]?.text = (if (stale) "Poslední odhad do dalšího spuštění: " else "Odhad do dalšího spuštění: ") +
+                duration(display, "next")
+            values["distance"]?.text = decimal(display, "distance", 1, " km")
+            values["since"]?.text = duration(display, "since")
+            values["elapsed"]?.text = duration(display, "elapsed")
+            values["remaining"]?.text = duration(display, "remaining")
+            values["soot"]?.text = decimal(display, "soot", 1, " g")
+            values["temperature"]?.text = decimal(display, "tempA", 0, "") + " / " + decimal(display, "tempB", 0, " °C")
+            for (key in listOf("criterion", "next", "distance", "since", "elapsed", "remaining", "soot", "temperature")) {
+                values[key]?.setTextColor(if (stale) orange else if (key == "next") muted else white)
+            }
             values["detail"]?.text = when {
                 store.adapterAddress == null -> "Přiřaď BLE adaptér v prvním nastavení."
                 !store.setupComplete -> "Připojuji adaptér a ověřuji identitu ECU."
-                stale -> store.linkState + " · automatické obnovení probíhá"
+                stale -> store.linkState + if (store.autoEnabled) " · automatické obnovení probíhá" else " · automatické sledování vypnuto"
                 else -> "Monitoring na pozadí · diagnostika se ukládá 30 dnů."
             }
         } else {

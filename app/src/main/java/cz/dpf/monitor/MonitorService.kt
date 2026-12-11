@@ -33,6 +33,14 @@ class MonitorService : Service() {
         const val ACTION_AUTO = "cz.dpf.monitor.AUTO"
         const val ACTION_STOP = "cz.dpf.monitor.STOP"
         const val ACTION_RECONNECT = "cz.dpf.monitor.RECONNECT"
+        @Volatile var hasBleSession = false
+            private set
+        fun presence(context: Context, address: String, seen: Long, source: String) {
+            val i = Intent(context, MonitorService::class.java).setAction(ACTION_AUTO)
+                .putExtra("presenceAddress", address).putExtra("presenceAt", seen)
+                .putExtra("presenceSource", source)
+            context.startForegroundService(i)
+        }
         const val STATUS = "monitor_status"
         const val EVENTS = "monitor_events"
         const val ALARM = "monitor_alarm"
@@ -53,13 +61,15 @@ class MonitorService : Service() {
     private val wakeGeneration = AtomicLong(0)
     @Volatile private var bleSession = false
     private var lastAutoWake = -10_000L
+    private data class PresenceHint(val address: String, val at: Long, val source: String)
+    private val hint = java.util.concurrent.atomic.AtomicReference<PresenceHint?>(null)
     @Volatile private var workerDeadline = Long.MAX_VALUE
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private val watchdog = object : Runnable {
         override fun run() {
-            if (running.get() && SystemClock.elapsedRealtime() > workerDeadline) {
+            if (running.get() && SystemClock.uptimeMillis() > workerDeadline) {
                 store.appendDiagnostic("WATCHDOG worker exceeded progress deadline; requesting cooperative reconnect")
-                workerDeadline = SystemClock.elapsedRealtime() + 180_000L
+                workerDeadline = SystemClock.uptimeMillis() + 180_000L
                 requestReconnect.set(true)
                 worker?.interrupt()
                 synchronized(retryLock) { retryLock.notifyAll() }
@@ -69,12 +79,12 @@ class MonitorService : Service() {
     }
 
     private fun progress(expectedWait: Long = 0L) {
-        workerDeadline = SystemClock.elapsedRealtime() + expectedWait + 180_000L
+        workerDeadline = SystemClock.uptimeMillis() + expectedWait + 180_000L
     }
 
     private fun restoreBleWake(reason: String) {
         store.appendDiagnostic("BLE RECOVERY refreshing background scan and CDM observation: " + reason)
-        runCatching { PersistentAdapterScan.register(this) }
+        runCatching { PersistentAdapterScan.register(this, force = reason == "manual reconnect") }
             .onFailure { store.appendDiagnostic("BLE RECOVERY scan: " + it.message) }
         runCatching {
             val cdm = getSystemService(CompanionDeviceManager::class.java)
@@ -141,8 +151,16 @@ class MonitorService : Service() {
                 notificationGate.recordPosted(connecting)
             }
         }
+        val address = intent?.getStringExtra("presenceAddress")
+        val seen = intent?.getLongExtra("presenceAt", -1L) ?: -1L
+        val source = intent?.getStringExtra("presenceSource") ?: "unknown"
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!bleSession && address != null && seen >= 0L && nowElapsed - seen in 0L..30_000L &&
+            address.equals(store.adapterAddress, true)) {
+            hint.set(PresenceHint(address, seen, source))
+        }
         store.appendDiagnostic("SERVICE intent=" + (intent?.action ?: "STICKY_RESTART") +
-            " running=" + running.get())
+            " running=" + running.get() + " source=" + source)
         if (running.compareAndSet(false, true)) {
             worker = Thread({ monitorLoop() }, "dpf-ble-monitor").also { it.start() }
         } else if (intent?.action == ACTION_AUTO || intent?.action == ACTION_START) {
@@ -154,7 +172,8 @@ class MonitorService : Service() {
                     wakeGeneration.incrementAndGet()
                     retryLock.notifyAll()
                 }
-            }
+                store.appendDiagnostic("PRESENCE wake accepted source=" + source)
+            } else store.appendDiagnostic("PRESENCE wake suppressed activeSession=" + bleSession + " source=" + source)
         } else if (intent?.action == ACTION_RECONNECT) {
             // GATT teardown is owned by the worker, never raced by the UI thread.
             requestReconnect.set(true)
@@ -258,6 +277,7 @@ class MonitorService : Service() {
                 retryLock.wait(ms)
             }
         }
+        if (wakeGeneration.get() != generation) store.appendDiagnostic("BLE RETRY interrupted by wake")
         progress()
     }
 
@@ -266,6 +286,7 @@ class MonitorService : Service() {
         val telemetry = TelemetryDatabase.get(this)
         telemetry.purgeExpired()
         store.restore(engine, System.currentTimeMillis())
+        store.updateLink("Vyhledávám BLE adaptér")
         var unavailableSince = SystemClock.elapsedRealtime()
         var lastRecovery = unavailableSince
         var linkFailures = 0
@@ -313,12 +334,22 @@ class MonitorService : Service() {
                     lastRecovery = SystemClock.elapsedRealtime()
                 }
 
+                // Repair a failed/expired registration without churning healthy scans.
+                runCatching { PersistentAdapterScan.register(this) }
+                    .onFailure { store.appendDiagnostic("BACKGROUND_SCAN repair: " + it.message) }
+                val presence = hint.getAndSet(null)?.takeIf {
+                    it.address.equals(mac, true) &&
+                        SystemClock.elapsedRealtime() - it.at in 0L..30_000L
+                }
                 var candidate: AdapterDiscovery.Candidate? = null
                 try {
                     store.updateLink("Vyhledávám BLE adaptér")
-                    candidate = AdapterDiscovery(this) { store.appendDiagnostic(it) }.find(
-                        mac, store.adapterName ?: "OBDII", 7_000
-                    )
+                    if (presence == null) {
+                        candidate = AdapterDiscovery(this) { store.appendDiagnostic(it) }.find(
+                            mac, store.adapterName ?: "OBDII", 7_000
+                        )
+                    } else store.appendDiagnostic("PRESENCE direct GATT source=" + presence.source +
+                        " latencyMs=" + (SystemClock.elapsedRealtime() - presence.at))
                 } catch (e: InterruptedException) {
                     if (!running.get()) break
                     Thread.interrupted()
@@ -331,7 +362,7 @@ class MonitorService : Service() {
                 // is visible; this prevents hundreds of doomed GATT 147 retries.
                 if (requestReconnect.get()) continue
                 scanAttempts++
-                val target = candidate?.address ?: if (manual || scanAttempts % 3 == 0) mac else null
+                val target = presence?.address ?: candidate?.address ?: if (manual || scanAttempts % 3 == 0) mac else null
                 if (target == null) {
                     store.updateLink("Adaptér není v dosahu / neodpovídá")
                     publish(engine, true)
@@ -353,6 +384,8 @@ class MonitorService : Service() {
                     progress()
                     client.connect(target)
                     bleSession = true
+                    hasBleSession = true
+                    unavailableSince = SystemClock.elapsedRealtime()
                     linkFailures = 0
                     store.updateLink("BLE připojeno, inicializuji ELM")
                     client.initialize(requireEcu = false)
@@ -474,6 +507,7 @@ class MonitorService : Service() {
                     elm?.close()
                     elm = null
                     bleSession = false
+                    hasBleSession = false
                 }
                 if (!running.get()) break
                 if (requestReconnect.get()) continue
@@ -485,6 +519,7 @@ class MonitorService : Service() {
             engine.onConnectionLost(System.currentTimeMillis())?.let(::inform)
             publish(engine, true)
             running.set(false)
+            hasBleSession = false
             store.appendDiagnostic("SERVICE monitor worker finished")
             stopSelf()
         }
